@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { git, localContext } from '../src/git.js'
@@ -8,7 +8,7 @@ import { ensureKey, execute, readKey } from '../src/local.js'
 import { assertEnvironment, checkName, environment, parsePolicy } from '../src/policy.js'
 import { issue, marker, signerId, updateBody, verifyReceipt } from '../src/receipt.js'
 
-const usage = `proof-ci init [OWNER/REPOSITORY] [--tree]
+const usage = `proof-ci init [OWNER/REPOSITORY] [--tree] [--workflow]
 proof-ci keygen
 proof-ci install [CHECK...] [--base origin/main] [--manual]
 proof-ci uninstall
@@ -30,9 +30,17 @@ function originRepository() {
   return match[1].replace(/\.git$/, '')
 }
 
-function init(repository, tree) {
+function init(repository, tree, workflow) {
   const filename = '.proof-ci.json'
   if (existsSync(filename)) throw new Error('Policy already exists')
+  const destination = '.github/workflows/proof-ci.yml'
+  if (workflow) {
+    for (const dir of ['.github', '.github/workflows']) {
+      const entry = lstatSync(dir, { throwIfNoEntry: false })
+      if (entry && !entry.isDirectory()) throw new Error('Expected a regular directory at ' + dir)
+    }
+    if (lstatSync(destination, { throwIfNoEntry: false })) throw new Error('Workflow already exists')
+  }
   const policy = {
     version: 1, repository,
     checks: {
@@ -45,6 +53,12 @@ function init(repository, tree) {
   }
   const bytes = Buffer.from(JSON.stringify(policy, null, 2) + '\n')
   parsePolicy(bytes)
+  if (workflow) {
+    const template = readFileSync(new URL('../examples/pull-request.yml', import.meta.url))
+    mkdirSync(dirname(destination), { recursive: true })
+    writeFileSync(destination, template, { flag: 'wx' })
+    console.log('Created ' + destination + '. Review the Node 24, npm ci and node --test steps.')
+  }
   writeFileSync(filename, bytes, { flag: 'wx' })
   console.log('Created .proof-ci.json. Review the command, keys and environments before merging it into your base branch.')
 }
@@ -72,7 +86,7 @@ function main() {
   const { positionals, values } = parseArgs({
     allowPositionals: true, options: {
       base: { type: 'string' }, help: { type: 'boolean', short: 'h' },
-      manual: { type: 'boolean' }, tree: { type: 'boolean' }
+      manual: { type: 'boolean' }, tree: { type: 'boolean' }, workflow: { type: 'boolean' }
     }
   })
   const [command, target] = positionals
@@ -96,7 +110,9 @@ function main() {
   process.chdir(git('rev-parse', '--show-toplevel'))
   if (command === 'install') return install(values.base ?? 'origin/main', positionals.slice(1), values.manual ?? false)
   if (command === 'uninstall' && positionals.length === 1) return uninstall()
-  if (command === 'init' && positionals.length <= 2) return init(target ?? originRepository(), values.tree)
+  if (command === 'init' && positionals.length <= 2) {
+    return init(target ?? originRepository(), values.tree, values.workflow)
+  }
   if (positionals.length !== 2) throw new Error(usage)
   if (command === 'hook') return hook(target)
   if (!['run', 'verify', 'marker', 'body'].includes(command) || !values.base) throw new Error(usage)
