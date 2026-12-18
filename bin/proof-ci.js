@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-import { ensureKey, execute, readKey } from '../src/local.js'
-import { hook, install, uninstall } from '../src/hooks.js'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { git, localContext } from '../src/git.js'
+import { hook, install, prepare, status, uninstall } from '../src/hooks.js'
+import { ensureKey, execute, readKey } from '../src/local.js'
 import { assertEnvironment, checkName, environment, parsePolicy } from '../src/policy.js'
 import { issue, marker, signerId, updateBody, verifyReceipt } from '../src/receipt.js'
 
@@ -13,6 +13,8 @@ proof-ci keygen
 proof-ci install [CHECK...] [--base origin/main] [--manual]
 proof-ci uninstall
 proof-ci hook MESSAGE_FILE
+proof-ci prepare
+proof-ci status
 proof-ci run CHECK --base REF
 proof-ci verify CHECK --base REF
 proof-ci marker CHECK --base REF
@@ -63,14 +65,29 @@ function main() {
   const { positionals, values } = parseArgs({
     allowPositionals: true, options: {
       base: { type: 'string' }, help: { type: 'boolean', short: 'h' },
-      manual: { type: 'boolean', default: false }, tree: { type: 'boolean' }
+      manual: { type: 'boolean' }, tree: { type: 'boolean' }
     }
   })
   const [command, target] = positionals
   if (values.help || !command) return console.log(usage)
   if (command === 'keygen' && positionals.length === 1) return console.log(ensureKey())
+  if (command === 'prepare' || command === 'status') {
+    try {
+      if (positionals.length !== 1 || Object.keys(values).length) throw new Error(usage)
+      process.chdir(git('rev-parse', '--show-toplevel'))
+      if (process.env.PROOF_CI_RUNNING) throw new Error('Recursive Proof CI invocation')
+      const result = command === 'prepare' ? prepare() : status()
+      const ok = result.checks.every(check => check.valid !== false)
+      console.log(JSON.stringify({ ok, ...result }))
+      if (!ok) process.exitCode = 1
+    } catch (error) {
+      console.log(JSON.stringify({ ok: false, error: error.message }))
+      process.exitCode = 1
+    }
+    return
+  }
   process.chdir(git('rev-parse', '--show-toplevel'))
-  if (command === 'install') return install(values.base ?? 'origin/main', positionals.slice(1), values.manual)
+  if (command === 'install') return install(values.base ?? 'origin/main', positionals.slice(1), values.manual ?? false)
   if (command === 'uninstall' && positionals.length === 1) return uninstall()
   if (positionals.length !== 2) throw new Error(usage)
   if (command === 'hook') return hook(target)

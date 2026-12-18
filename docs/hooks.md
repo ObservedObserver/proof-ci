@@ -24,6 +24,7 @@ Git now starts the checks automatically after you finish editing a commit messag
 ## Behavior
 
 - The hook sees Git's active index, including an alternate index used by some commit modes. It checks the worktree against that tree before and after testing. It never stages or stashes files. Prepare dependencies as usual.
+- Merge commits with an active `MERGE_HEAD` defer to CI without running local commands. The hook cannot establish the origin of other changes. Keep untrusted code in a separate clone.
 - Unstaged edits, untracked non-ignored files, a missing approved key, a moved base outside your branch history, a changed policy or a protected path change defer to ordinary CI. The hook removes stale managed markers on amend. A command that actually fails or changes tracked inputs stops the commit.
 - Each selected check has one cache entry per worktree. Rewording a commit can reuse a fresh signature when the base, tree, key, environment and policy match. A changed tree runs the checks again. Tests that depend on ignored files or services need independent controls.
 - Only the current PR head's message counts. The action still checks the base, merge parents and merge tree. If the remote base moved, a hook was not run, a receipt expired, or a host strips trailers, normal CI runs. No history rewrite is required.

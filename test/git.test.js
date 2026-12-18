@@ -102,6 +102,29 @@ test('the hook never attests a partial commit and blocks a failing staged test',
   assert.match(git('show', '-s', '--format=%B'), /^Proof-CI: v2\.unit\./m)
 })
 
+test('agent preparation and the commit hook share only a matching tree result', t => {
+  const { proof, git, write, exec, cwd } = fixture(t, true)
+  proof('install', '--base', 'main')
+  write('feature.txt', 'first')
+  git('add', 'feature.txt')
+  const before = git('rev-parse', 'HEAD')
+  const result = JSON.parse(proof('prepare'))
+  assert.deepEqual(result.checks, [{ name: 'unit', reused: false }])
+  assert.equal(git('rev-parse', 'HEAD'), before)
+  assert.deepEqual(JSON.parse(proof('prepare')).checks, [{ name: 'unit', reused: true }])
+  exec('git', ['commit', '-m', 'feat: use prepared tree'], { FAIL_CHECK: '1' })
+  assert.equal(JSON.parse(proof('status')).ok, true)
+  assert.equal(git('rev-parse', 'HEAD^{tree}'), result.tree)
+  write('feature.txt', 'second')
+  git('add', 'feature.txt')
+  const failed = exec(process.execPath, [cli, 'prepare'], { FAIL_CHECK: '1' }, cwd, 1)
+  assert.equal(JSON.parse(failed).ok, false)
+  git('commit', '-m', 'feat: complete second change')
+  git('switch', 'main')
+  exec('git', ['merge', '--no-ff', 'feature', '-m', 'chore: merge feature'], { FAIL_CHECK: '1' })
+  assert.doesNotMatch(git('show', '-s', '--format=%B'), /Proof-CI:/)
+})
+
 test('failed checks invalidate the cached receipt and changed policies cannot authorize themselves', t => {
   const { exec, cwd, git, proof, write } = fixture(t)
   const args = ['unit', '--base', 'main']

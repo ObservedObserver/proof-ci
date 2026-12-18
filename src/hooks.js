@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { commit, git, treeContext } from './git.js'
+import { commit, git, loadContext, treeContext } from './git.js'
 import { execute, readKey } from './local.js'
 import { environment, sha256 } from './policy.js'
 import { signerId } from './receipt.js'
@@ -142,12 +142,33 @@ function runPlan(config, { state, key, env, signer, contexts }) {
   return results
 }
 
-export function prepare(config) {
-  return runPlan(config, plan(config))
+export function prepare() {
+  const config = settings()
+  const pending = plan(config)
+  const checks = runPlan(config, pending).map(({ name, reused }) => ({ name, reused }))
+  return { ...pending.state, checks }
+}
+
+export function status() {
+  const { ref, names } = settings()
+  const base = commit(ref)
+  const head = commit('HEAD')
+  const text = git('show', '-s', '--no-notes', '--no-show-signature', '--format=%B', head)
+  const checks = names.map(name => {
+    try {
+      const context = loadContext(base, head, name)
+      const { time } = verifyTrailer(text, context)
+      return { name, valid: true, expiresAt: time + context.spec.maxAgeSeconds }
+    } catch (error) {
+      return { name, valid: false, reason: error.message }
+    }
+  })
+  return { base, head, checks }
 }
 
 export function hook(filename) {
   if (process.env.PROOF_CI_RUNNING) throw new Error('Recursive commit during a Proof CI test')
+  if (existsSync(git('rev-parse', '--git-path', 'MERGE_HEAD'))) return
   const config = settings()
   const original = readFileSync(filename, 'utf8')
   const message = original.replace(/^Proof-CI: v2\.([A-Za-z0-9_-]+)\.[^\r\n]*\r?\n?/gm,

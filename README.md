@@ -46,6 +46,8 @@ For a local-only trial, use a committed local base branch such as `--base main`.
 | `proof-ci init OWNER/REPO [--tree]` | Create a starter policy. Use `--tree` to allow Git trailers. |
 | `proof-ci install [CHECK...] [--base REF] [--manual]` | Configure automatic checks. Defaults to `unit` and `origin/main`. |
 | `proof-ci uninstall` | Remove the managed hook and local configuration. |
+| `proof-ci prepare` | Run or reuse staged checks before commit, with JSON output for [agents](docs/agents.md). |
+| `proof-ci status` | Verify the current HEAD trailers against the configured local base and print JSON. |
 | `proof-ci keygen` | Create a signing key if missing and print only its public key on stdout. |
 | `proof-ci run CHECK --base REF` | Run one approved check from the Git root, sign success and print its marker. |
 | `proof-ci verify CHECK --base REF` | Validate the cached local receipt against the current checkout. A nonzero exit means it cannot be reused. |
