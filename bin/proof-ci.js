@@ -1,16 +1,18 @@
 #!/usr/bin/env node
-import { createPrivateKey, generateKeyPairSync } from 'node:crypto'
-import { spawnSync } from 'node:child_process'
+import { ensureKey, execute, readKey } from '../src/local.js'
+import { hook, install, uninstall } from '../src/hooks.js'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { delimiter, dirname, join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { git, localContext } from '../src/git.js'
 import { assertEnvironment, checkName, environment, parsePolicy } from '../src/policy.js'
 import { issue, marker, signerId, updateBody, verifyReceipt } from '../src/receipt.js'
 
-const usage = `proof-ci init OWNER/REPOSITORY
+const usage = `proof-ci init OWNER/REPOSITORY [--tree]
 proof-ci keygen
+proof-ci install [CHECK...] [--base origin/main] [--manual]
+proof-ci uninstall
+proof-ci hook MESSAGE_FILE
 proof-ci run CHECK --base REF
 proof-ci verify CHECK --base REF
 proof-ci marker CHECK --base REF
@@ -19,23 +21,7 @@ proof-ci body CHECK --base REF < original.md > updated.md
 Set PROOF_CI_KEY to a private key path. Default: ~/.proof-ci/signing.pem.
 Run writes a hidden PR marker to stdout. Test output goes to stderr.`
 
-const keyFile = resolve(process.env.PROOF_CI_KEY || join(homedir(), '.proof-ci', 'signing.pem'))
-
-function readKey() {
-  return createPrivateKey(readFileSync(keyFile))
-}
-
-function ensureKey() {
-  if (!existsSync(keyFile)) {
-    mkdirSync(dirname(keyFile), { recursive: true, mode: 0o700 })
-    const { privateKey } = generateKeyPairSync('ed25519')
-    writeFileSync(keyFile, privateKey.export({ format: 'pem', type: 'pkcs8' }), { flag: 'wx', mode: 0o600 })
-    console.error('Created private key at ' + keyFile)
-  }
-  return signerId(readKey())
-}
-
-function init(repository) {
+function init(repository, tree) {
   const filename = '.proof-ci.json'
   if (existsSync(filename)) throw new Error('Policy already exists')
   const policy = {
@@ -43,7 +29,8 @@ function init(repository) {
     checks: {
       unit: {
         command: 'node --test', maxAgeSeconds: 86400,
-        publicKeys: [ensureKey()], environments: [environment()]
+        publicKeys: [ensureKey()], environments: [environment()],
+        ...(tree ? { allowTreeReceipts: true } : {})
       }
     }
   }
@@ -60,17 +47,7 @@ function run(context, destination, baseRef) {
   assertEnvironment(spec, env)
   const signer = signerId(readKey())
   if (!spec.publicKeys.includes(signer)) throw new Error('Signing key not trusted by the base policy')
-  console.error('Running ' + inputs.check + ': ' + spec.command)
-  const childEnv = { ...process.env }
-  const pathKey = Object.keys(childEnv).find(key => key.toUpperCase() === 'PATH') ?? 'PATH'
-  childEnv[pathKey] = [dirname(process.execPath), childEnv[pathKey]].filter(Boolean).join(delimiter)
-  delete childEnv.PROOF_CI_KEY
-  delete childEnv.NODE_TEST_CONTEXT
-  const child = spawnSync(spec.command, {
-    shell: true, stdio: ['ignore', 2, 2], env: childEnv, windowsHide: true
-  })
-  if (child.error) throw child.error
-  if (child.status !== 0) throw new Error('Test command failed (' + (child.signal ?? child.status) + ')')
+  execute(inputs.check, spec.command)
   const after = localContext(baseRef, inputs.check)
   if (after.inputs.head !== inputs.head || after.inputs.base !== inputs.base) {
     throw new Error('Git revision changed during the test')
@@ -84,14 +61,20 @@ function run(context, destination, baseRef) {
 
 function main() {
   const { positionals, values } = parseArgs({
-    allowPositionals: true, options: { base: { type: 'string' }, help: { type: 'boolean', short: 'h' } }
+    allowPositionals: true, options: {
+      base: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+      manual: { type: 'boolean', default: false }, tree: { type: 'boolean' }
+    }
   })
   const [command, target] = positionals
   if (values.help || !command) return console.log(usage)
   if (command === 'keygen' && positionals.length === 1) return console.log(ensureKey())
-  if (positionals.length !== 2) throw new Error(usage)
   process.chdir(git('rev-parse', '--show-toplevel'))
-  if (command === 'init') return init(target)
+  if (command === 'install') return install(values.base ?? 'origin/main', positionals.slice(1), values.manual)
+  if (command === 'uninstall' && positionals.length === 1) return uninstall()
+  if (positionals.length !== 2) throw new Error(usage)
+  if (command === 'hook') return hook(target)
+  if (command === 'init') return init(target, values.tree)
   if (!['run', 'verify', 'marker', 'body'].includes(command) || !values.base) throw new Error(usage)
   const file = join(git('rev-parse', '--absolute-git-dir'), 'proof-ci', checkName(target) + '.receipt')
   const context = localContext(values.base, target)

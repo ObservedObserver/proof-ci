@@ -1,12 +1,16 @@
 # Proof CI
 
-Run a check on a trusted developer machine. Attach its signed result to a pull request. GitHub Actions can skip the corresponding install and test steps when the result matches the proposed merge.
+Run a check on a trusted developer machine. A Git hook can sign it automatically when you commit. GitHub Actions can skip the corresponding install and test steps when the result matches the proposed merge.
 
 Proof CI uses Node.js 22 or newer, Git and Ed25519. It needs no runtime dependencies, server, API token for the CLI, or signing secret in CI. The verifier reads the event and Git objects locally.
 
 **Trust model** · An approved key holder can assert that a test passed. Only enroll people and machines you trust to do that. A signature cannot establish what actually ran on a machine controlled by the signer. Read [Security](SECURITY.md) before enabling skips.
 
-## Try it locally
+## Automatic mode
+
+Follow the [Git hook setup](docs/hooks.md) to opt a check into signed file trees and enroll a developer key. After setup, run `proof-ci install` once in each trusted clone. Commit, push and open PRs as usual. The signed result travels in a short Git trailer. Checks that depend on commit identity can keep using the exact-commit mode below.
+
+## Exact-commit mode
 
 From this checkout, install the CLI and run the test suite.
 
@@ -39,7 +43,9 @@ For a local-only trial, use a committed local base branch such as `--base main`.
 
 | Command | Behavior |
 | --- | --- |
-| `proof-ci init OWNER/REPO` | Create a starter policy without replacing an existing file. |
+| `proof-ci init OWNER/REPO [--tree]` | Create a starter policy. Use `--tree` to allow Git trailers. |
+| `proof-ci install [CHECK...] [--base REF] [--manual]` | Configure automatic checks. Defaults to `unit` and `origin/main`. |
+| `proof-ci uninstall` | Remove the managed hook and local configuration. |
 | `proof-ci keygen` | Create a signing key if missing and print only its public key on stdout. |
 | `proof-ci run CHECK --base REF` | Run one approved check from the Git root, sign success and print its marker. |
 | `proof-ci verify CHECK --base REF` | Validate the cached local receipt against the current checkout. A nonzero exit means it cannot be reused. |

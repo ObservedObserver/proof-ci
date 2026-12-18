@@ -4,6 +4,8 @@ Proof CI lets maintainers delegate the authority to report a passing check to a 
 
 ## Before enabling skips
 
+Installing a commit hook authorizes automatic execution on **every branch and linked worktree** in the clone. Use a separate clone without credentials for untrusted code. Test scripts and imported code can change under an unchanged policy. Install the CLI outside the checkout from a reviewed package. Enable `allowTreeReceipts` only when identical file trees are interchangeable across commit identities. The signed trailer is public and persists in Git history.
+
 - Run only code you trust on a signing machine. Never run an external contribution on a developer machine with access to a signing key. Copying a fork into a team branch does not make the code trustworthy.
 - Protect the policy, workflow, verifier, package scripts and test definitions with review. Pin external actions to reviewed revisions. Enforce mandatory checks independently if a contributor can change workflow logic.
 - Use a dedicated key per developer or isolated runner. Keep it outside source control, shared caches, build output and CI. Limit access with file permissions or the operating system's ACL. The CLI creates a PEM file with mode 0600 where supported. It is unencrypted.

@@ -1,0 +1,43 @@
+# Automatic signing at commit time
+
+The Git `commit-msg` hook works with developers, editors and agents that use normal Git commits. A successful check adds one short signed trailer per check to the commit. Git transports the receipt with the code. Opening a PR on the web, through an API or with `gh pr create` needs no extra step. A new signed head replaces the effective result automatically. Proof CI never edits the PR or contacts GitHub.
+
+## Team setup
+
+1. Review the [trust model](../SECURITY.md). Choose deterministic checks that depend on the file tree. A trailer can be copied between commits with the same tested tree and base. Its signature and timestamp remain in Git history.
+2. Install the [workflow](github-actions.md) with an up-to-date verifier, including `src/trailer.js`. Use `proof-ci init OWNER/REPO --tree` for a new policy. For an existing policy, add `"allowTreeReceipts": true` inside each eligible check. Leave it off for checks that need exact commit identity.
+3. Each developer runs `proof-ci keygen` and shares only the printed public key. Enroll it and the approved platform, architecture and exact Node version through review. Merge the policy and workflow with ordinary CI first.
+
+## One-time setup per clone
+
+Use a reviewed installation outside the target checkout. From a trusted Proof CI source release, use `npm pack` and install the generated tarball globally. In the target repository, run:
+
+```sh
+git fetch origin main
+proof-ci install
+```
+
+This selects `unit` and `origin/main`. To choose multiple checks or a different target, run `proof-ci install unit lint --base origin/develop`. Installation reads the tracked base policy, validates key and environment, and pins the policy digest. It does not test or change tracked files. Repeat after reviewing a policy change or moving the CLI or Node installation. Keep the configured base current using your normal fetch and update workflow.
+
+Git now starts the checks automatically after you finish editing a commit message. Stage changes, commit, push and create a PR normally. No push hook, API credentials or additional branch is required. To inspect a trailer, use `git log -1 --format=%B`.
+
+## Behavior
+
+- The hook sees Git's active index, including an alternate index used by some commit modes. It checks the worktree against that tree before and after testing. It never stages or stashes files. Prepare dependencies as usual.
+- Unstaged edits, untracked non-ignored files, a missing approved key, a moved base outside your branch history, a changed policy or a protected path change defer to ordinary CI. The hook removes stale managed markers on amend. A command that actually fails or changes tracked inputs stops the commit.
+- Each selected check has one cache entry per worktree. Rewording a commit can reuse a fresh signature when the base, tree, key, environment and policy match. A changed tree runs the checks again. Tests that depend on ignored files or services need independent controls.
+- Only the current PR head's message counts. The action still checks the base, merge parents and merge tree. If the remote base moved, a hook was not run, a receipt expired, or a host strips trailers, normal CI runs. No history rewrite is required.
+- Linked worktrees share hook configuration and use independent caches. Install only in clones where every worktree runs trusted code. The hook uses the configured Node executable. If using `PROOF_CI_KEY`, set it in the environment of the process that invokes Git.
+- Run `proof-ci uninstall` to remove the managed hook and settings. This leaves keys, caches and existing commit messages untouched.
+
+## Existing hooks
+
+The installer refuses to overwrite another hook or write into a custom hooks directory. With an existing hook manager, use `proof-ci install --manual` and add the following invocation to its `commit-msg` stage. Make sure a nonzero result aborts the commit.
+
+```sh
+proof-ci hook "$1" || exit $?
+```
+
+With manual installation, remove that invocation when uninstalling. Never add a mandatory call to a shared hook without arranging enrollment for every contributor.
+
+See the Git documentation for [commit-msg](https://git-scm.com/docs/githooks#_commit_msg), [writing an index tree](https://git-scm.com/docs/git-write-tree) and [trailers](https://git-scm.com/docs/git-interpret-trailers).

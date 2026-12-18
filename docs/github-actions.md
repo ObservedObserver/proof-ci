@@ -19,7 +19,11 @@ The workflow checks out the merge with two parents available, then reads the ver
 
 If the action is hosted in a separate repository, replace the verifier checkout and local action with a reference pinned to a reviewed full commit SHA. Keep the merge checkout at `project` and pass `directory: project`. For a root checkout omit `directory`. Never load verifier code from the PR head.
 
-## Prepare the PR body
+## Automatic delivery
+
+With [commit signing](hooks.md), the verifier reads a signed trailer from the PR head commit in the merge checkout. This uses the same workflow and requires no PR body change. Keep the vendored runtime in sync when updating the verifier.
+
+## Prepare the PR body for exact-commit checks
 
 Prepare dependencies first. Run from a clean, committed checkout. The following POSIX shell example produces a description without submitting anything. Use a new temporary directory for each PR.
 

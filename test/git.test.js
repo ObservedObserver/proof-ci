@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const cli = fileURLToPath(new URL('../bin/proof-ci.js', import.meta.url))
 const action = fileURLToPath(new URL('../src/action.js', import.meta.url))
 
-function fixture(t) {
+function fixture(t, tree = false) {
   const root = mkdtempSync(join(tmpdir(), 'proof-ci-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const cwd = join(root, 'project')
@@ -28,7 +28,7 @@ function fixture(t) {
   git('init', '-b', 'main')
   git('config', 'user.name', 'Fixture')
   git('config', 'user.email', 'fixture@example.invalid')
-  proof('init', 'example/demo')
+  proof('init', 'example/demo', ...(tree ? ['--tree'] : []))
   write('check.test.js', 'if (process.env.FAIL_CHECK) throw Error("failure")')
   git('add', '.')
   git('commit', '-m', 'chore: set policy')
@@ -40,38 +40,66 @@ function fixture(t) {
   return { root, cwd, git, proof, write, exec, base, head: git('rev-parse', 'HEAD') }
 }
 
-test('only the tested same-repo merge can reuse the local result in a depth-two checkout', t => {
-  const { root, cwd, git, proof, exec, base, head } = fixture(t)
-  const args = ['unit', '--base', 'main']
-  const body = proof('run', ...args)
-  assert.match(body, /^<!-- proof-ci:unit proof-ci\.v1\./)
-  assert.equal(proof('marker', ...args), body)
-  assert.equal(proof('verify', ...args), 'Verified unit for ' + head)
-  git('switch', 'main')
-  git('merge', '--no-ff', 'feature', '-m', 'chore: simulate GitHub merge')
-  const merge = git('rev-parse', 'HEAD')
-  const checkout = join(root, 'runner')
-  git('clone', '--depth=2', pathToFileURL(cwd).href, checkout)
-  const repo = { full_name: 'example/demo' }
-  const pr = { body, base: { sha: base, repo }, head: { sha: head, repo } }
-  function decision(changes = {}, vars = {}) {
-    const event = join(root, 'event.json')
-    const output = join(root, 'output')
-    writeFileSync(event, JSON.stringify({ pull_request: { ...pr, ...changes } }))
-    writeFileSync(output, '')
-    exec(process.execPath, [action], {
-      GITHUB_EVENT_NAME: 'pull_request', GITHUB_REPOSITORY: 'example/demo', GITHUB_SHA: merge,
-      GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, INPUT_CHECK: 'unit', INPUT_DIRECTORY: 'runner', ...vars
-    }, root)
-    return readFileSync(output, 'utf8').trim()
-  }
-  assert.equal(decision(), 'skip=true')
-  assert.equal(decision({ body: null }), 'skip=false')
-  assert.equal(decision({ body: body + '\n' + body }), 'skip=false')
-  assert.equal(decision({ head: { sha: head, repo: { full_name: 'fork/demo' } } }), 'skip=false')
-  assert.equal(decision({ base: { sha: head, repo } }), 'skip=false')
-  assert.equal(decision({}, { GITHUB_EVENT_NAME: 'pull_request_target' }), 'skip=false')
-  assert.equal(decision({}, { INPUT_CHECK: 'other' }), 'skip=false')
+for (const mode of ['body', 'trailer']) {
+  test('only the tested same-repo merge can reuse a receipt from the ' + mode, t => {
+    const { root, cwd, git, proof, exec, base } = fixture(t, mode === 'trailer')
+    const args = ['unit', '--base', 'main']
+    let body = null
+    if (mode === 'body') {
+      body = proof('run', ...args)
+      assert.match(body, /^<!-- proof-ci:unit proof-ci\.v1\./)
+      assert.equal(proof('marker', ...args), body)
+      assert.equal(proof('verify', ...args), 'Verified unit for ' + git('rev-parse', 'HEAD'))
+    } else {
+      proof('install', '--base', 'main')
+      git('commit', '--amend', '--no-edit')
+      git('commit', '--amend', '--no-edit')
+      proof('uninstall')
+    }
+    const head = git('rev-parse', 'HEAD')
+    git('switch', 'main')
+    git('merge', '--no-ff', 'feature', '-m', 'chore: simulate GitHub merge')
+    const merge = git('rev-parse', 'HEAD')
+    const checkout = join(root, 'runner')
+    git('clone', '--depth=2', pathToFileURL(cwd).href, checkout)
+    const repo = { full_name: 'example/demo' }
+    const pr = { body, base: { sha: base, repo }, head: { sha: head, repo } }
+    function decision(changes = {}, vars = {}) {
+      const event = join(root, 'event.json')
+      const output = join(root, 'output')
+      writeFileSync(event, JSON.stringify({ pull_request: { ...pr, ...changes } }))
+      writeFileSync(output, '')
+      exec(process.execPath, [action], {
+        GITHUB_EVENT_NAME: 'pull_request', GITHUB_REPOSITORY: 'example/demo', GITHUB_SHA: merge,
+        GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, INPUT_CHECK: 'unit', INPUT_DIRECTORY: 'runner', ...vars
+      }, root)
+      return readFileSync(output, 'utf8').trim()
+    }
+    assert.equal(decision(), 'skip=true')
+    if (body) {
+      assert.equal(decision({ body: null }), 'skip=false')
+      assert.equal(decision({ body: body + '\n' + body }), 'skip=false')
+    }
+    assert.equal(decision({ head: { sha: head, repo: { full_name: 'fork/demo' } } }), 'skip=false')
+    assert.equal(decision({ base: { sha: head, repo } }), 'skip=false')
+    assert.equal(decision({}, { GITHUB_EVENT_NAME: 'pull_request_target' }), 'skip=false')
+    assert.equal(decision({}, { INPUT_CHECK: 'other' }), 'skip=false')
+  })
+}
+
+test('the hook never attests a partial commit and blocks a failing staged test', t => {
+  const { proof, git, write, exec, cwd } = fixture(t, true)
+  proof('install', '--base', 'main')
+  write('feature.txt', 'staged')
+  git('add', 'feature.txt')
+  write('feature.txt', 'different')
+  git('commit', '-m', 'feat: partial')
+  assert.doesNotMatch(git('show', '-s', '--format=%B'), /Proof-CI:/)
+  const current = git('rev-parse', 'HEAD')
+  exec('git', ['commit', '-am', 'test: must fail'], { FAIL_CHECK: '1' }, cwd, 1)
+  assert.equal(git('rev-parse', 'HEAD'), current)
+  git('commit', '-am', 'feat: complete')
+  assert.match(git('show', '-s', '--format=%B'), /^Proof-CI: v2\.unit\./m)
 })
 
 test('failed checks invalidate the cached receipt and changed policies cannot authorize themselves', t => {
