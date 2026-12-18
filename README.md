@@ -6,18 +6,31 @@ Proof CI uses Node.js 22 or newer, Git and Ed25519. It needs no runtime dependen
 
 **Trust model** · An approved key holder can assert that a test passed. Only enroll people and machines you trust to do that. A signature cannot establish what actually ran on a machine controlled by the signer. Read [Security](SECURITY.md) before enabling skips.
 
-## Automatic mode
+## Develop Proof CI
+
+In a trusted clone of this repository with Node 22 or newer and Git, run:
+
+```sh
+npm run setup
+```
+
+No global installation or dependency install is required. This installs a commit hook from the locally fetched `origin/main` under the Git directory. A new developer gets a public enrollment request if the base policy does not recognize the key or environment. Request review, fetch the updated base and rerun setup. Never share the private key. Contributors without an enrolled device can use `npm test` and ordinary CI.
+
+For same-repository PRs into `main`, [our workflow](.github/workflows/test.yml) verifies the receipt before allocating the test matrix. A valid result replaces the PR matrix. Forks, missing or invalid evidence and protected changes run all six jobs. Every push to `main` independently tests Linux, Windows and macOS Intel on Node 22 and 24. A local pass does not certify each platform.
+
+## Add Proof CI to another project
+
+Install a reviewed CLI package. To build one from a Proof CI source checkout, run `npm pack`, then `npm install --global ./proof-ci-0.2.0.tgz`. In a Node project with a GitHub origin and an npm lockfile, run:
+
+```sh
+proof-ci init --tree --workflow
+```
+
+Review the generated policy and [workflow](docs/github-actions.md). Align the local and fallback commands with your suite. Merge the setup through ordinary CI, then run `git fetch origin main` and `proof-ci install` in your trusted clone. If a workflow already runs your tests, omit `--workflow` and integrate the verifier into that job.
 
 Follow the [Git hook setup](docs/hooks.md) to opt a check into signed file trees and enroll a developer key. After setup, run `proof-ci install` once in each trusted clone. Commit, push and open PRs as usual. The signed result travels in a short Git trailer. Checks that depend on commit identity can keep using the exact-commit mode below.
 
 ## Exact-commit mode
-
-From this checkout, install the CLI and run the test suite.
-
-```sh
-npm install --global .
-npm test
-```
 
 In a project you control, initialize a policy with its exact GitHub repository name.
 
@@ -43,7 +56,7 @@ For a local-only trial, use a committed local base branch such as `--base main`.
 
 | Command | Behavior |
 | --- | --- |
-| `proof-ci init OWNER/REPO [--tree]` | Create a starter policy. Use `--tree` to allow Git trailers. |
+| `proof-ci init [OWNER/REPO] [--tree] [--workflow]` | Infer the GitHub repository from origin, optionally enable trailers and write a workflow. |
 | `proof-ci install [CHECK...] [--base REF] [--manual]` | Configure automatic checks. Defaults to `unit` and `origin/main`. |
 | `proof-ci uninstall` | Remove the managed hook and local configuration. |
 | `proof-ci prepare` | Run or reuse staged checks before commit, with JSON output for [agents](docs/agents.md). |

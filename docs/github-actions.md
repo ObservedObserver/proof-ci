@@ -1,27 +1,43 @@
 # GitHub Actions integration
 
-## Install from a local checkout
+## Generate a workflow
 
-This example works with a project that has a package lock, uses Node 24 and runs `node --test`. Adapt the setup and fallback to your real suite. Keep the check name and command consistent with the base policy.
-
-From the target repository root, set `PROOF_CI_SOURCE` to your reviewed Proof CI checkout. Copy the runtime, including its ESM package metadata.
+Run this in a new target project with the Proof CI CLI installed.
 
 ```sh
-mkdir -p .github/actions/proof-ci .github/workflows
-cp -R "$PROOF_CI_SOURCE/src" "$PROOF_CI_SOURCE/action.yml" \
-  "$PROOF_CI_SOURCE/package.json" "$PROOF_CI_SOURCE/LICENSE" .github/actions/proof-ci/
-cp "$PROOF_CI_SOURCE/examples/pull-request.yml" .github/workflows/proof-ci.yml
+proof-ci init --tree --workflow
 ```
 
-Review [the example workflow](../examples/pull-request.yml), merge the policy and integration using your usual checks, and keep the workflow protected. When adding Proof CI to an existing job, replace its unconditional install and test steps with the guarded steps. Leaving another unconditional copy running will duplicate the work.
+The CLI recognizes GitHub HTTPS and SSH origin URLs. For any other URL, supply the exact name with `proof-ci init OWNER/REPOSITORY --tree --workflow`. The command writes `.proof-ci.json` and `.github/workflows/proof-ci.yml` without replacing existing files. It never stages or publishes a change. For an existing policy, copy [the example](../examples/pull-request.yml) or adapt the steps below.
 
-The workflow checks out the merge with two parents available, then reads the verifier from a separate checkout of the base SHA. The action gets the PR body from the GitHub event file. It executes no commands from the PR. Its single output, `skip`, is a string. Skip expensive work only if the action succeeded **and** the value is exactly `true`. A failure or missing output must run the ordinary check or block the job.
+The example assumes Node 24, an npm lockfile and `node --test`. Review the fallback and local policy together. Merge the integration with ordinary CI, then [install the hook](hooks.md).
 
-If the action is hosted in a separate repository, replace the verifier checkout and local action with a reference pinned to a reviewed full commit SHA. Keep the merge checkout at `project` and pass `directory: project`. For a root checkout omit `directory`. Never load verifier code from the PR head.
+## Integrate with an existing job
+
+Keep a depth-two merge checkout. Insert the pinned verifier before expensive work, then guard each install, build and test step for the same check.
+
+```yaml
+- uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+  with:
+    fetch-depth: 2
+    persist-credentials: false
+- uses: ObservedObserver/proof-ci@1b261420c09a533543eb2426c2fc40c0d8f2f417
+  id: proof
+  continue-on-error: true
+  with:
+    check: unit
+- name: Run unit tests
+  if: steps.proof.outcome != 'success' || steps.proof.outputs.skip != 'true'
+  run: node --test
+```
+
+The verifier reads the PR body from the event file, the head message from Git and the policy from the base commit. It executes no PR commands. It returns one string output, `skip`. Only a successful action with value `true` can replace the check. Missing outputs and errors must run the fallback or block the job.
+
+For a matrix, [Proof CI's own workflow](https://github.com/ObservedObserver/proof-ci/blob/main/.github/workflows/test.yml) shows how to verify once before dispatching jobs. It loads the verifier from a separate checkout of the base SHA to exercise the current trusted implementation. An external pinned action needs only the merge checkout. Never load the verifier from the PR head.
 
 ## Automatic delivery
 
-With [commit signing](hooks.md), the verifier reads a signed trailer from the PR head commit in the merge checkout. This uses the same workflow and requires no PR body change. Keep the vendored runtime in sync when updating the verifier.
+With [commit signing](hooks.md), the verifier reads a signed trailer from the PR head commit in the merge checkout. This uses the same workflow and requires no PR body change. Review and update the pinned revision when upgrading.
 
 ## Prepare the PR body for exact-commit checks
 

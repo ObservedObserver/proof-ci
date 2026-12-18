@@ -6,11 +6,13 @@ The Git `commit-msg` hook works with developers, editors and agents that use nor
 
 1. Review the [trust model](../SECURITY.md). Choose deterministic checks that depend on the file tree. A trailer can be copied between commits with the same tested tree and base. Its signature and timestamp remain in Git history.
 2. Install the [workflow](github-actions.md) with an up-to-date verifier, including `src/trailer.js`. Use `proof-ci init OWNER/REPO --tree` for a new policy. For an existing policy, add `"allowTreeReceipts": true` inside each eligible check. Leave it off for checks that need exact commit identity.
-3. Each developer runs `proof-ci keygen` and shares only the printed public key. Enroll it and the approved platform, architecture and exact Node version through review. Merge the policy and workflow with ordinary CI first.
+3. Merge the policy and workflow with ordinary CI. Each developer runs `proof-ci install`. If the key or environment needs review, share the printed enrollment details with a maintainer. After approval and merge, fetch the base and repeat installation. Each authorized key can attest to any approved environment for that check.
 
 ## One-time setup per clone
 
-Use a reviewed installation outside the target checkout. From a trusted Proof CI source release, use `npm pack` and install the generated tarball globally. In the target repository, run:
+Proof CI maintainers can run `npm run setup` from a trusted checkout of Proof CI itself. The hook uses a snapshot of the CLI from the local `origin/main`, so working-tree edits cannot change its implementation. Refresh with `git fetch origin main` and rerun setup after a CLI or policy update. Use `npm run setup -- --manual` for a custom hook manager.
+
+For other repositories, use a reviewed installation outside the target checkout. From a trusted Proof CI source release, use `npm pack` and install the generated tarball globally. In the target repository, run:
 
 ```sh
 git fetch origin main
@@ -29,7 +31,7 @@ Git now starts the checks automatically after you finish editing a commit messag
 - Each selected check has one cache entry per worktree. Rewording a commit can reuse a fresh signature when the base, tree, key, environment and policy match. A changed tree runs the checks again. Tests that depend on ignored files or services need independent controls.
 - Only the current PR head's message counts. The action still checks the base, merge parents and merge tree. If the remote base moved, a hook was not run, a receipt expired, or a host strips trailers, normal CI runs. No history rewrite is required.
 - Linked worktrees share hook configuration and use independent caches. Install only in clones where every worktree runs trusted code. The hook uses the configured Node executable. If using `PROOF_CI_KEY`, set it in the environment of the process that invokes Git.
-- Run `proof-ci uninstall` to remove the managed hook and settings. This leaves keys, caches and existing commit messages untouched.
+- Run `proof-ci uninstall` (or `node bin/proof-ci.js uninstall` here) to remove the managed hook and settings. This leaves keys, cached runtimes, receipts and existing commit messages untouched.
 
 ## Existing hooks
 
