@@ -17,23 +17,25 @@ export function assertClean() {
   }
 }
 
-export function loadContext(base, head, check) {
+export function treeContext(base, tree, check) {
   checkName(check)
   const raw = execFileSync('git', ['--no-replace-objects', 'cat-file', 'blob', base + ':.proof-ci.json'],
     { maxBuffer: 65536, stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000 })
   const policy = parsePolicy(raw)
   if (!Object.hasOwn(policy.checks, check)) throw new Error('Unknown check')
-  if (git('diff', '--name-only', '--no-renames', '--no-ext-diff', base, head, '--',
+  if (git('diff', '--name-only', '--no-renames', '--no-ext-diff', base, tree, '--',
     '.proof-ci.json', '.github/workflows', '.github/actions')) {
     throw new Error('Policy or workflow changed')
   }
   return {
     spec: policy.checks[check],
-    inputs: {
-      repository: policy.repository, check, base, head,
-      tree: git('rev-parse', head + '^{tree}'), policyHash: sha256(raw)
-    }
+    inputs: { repository: policy.repository, check, base, tree, policyHash: sha256(raw) }
   }
+}
+
+export function loadContext(base, head, check) {
+  const context = treeContext(base, git('rev-parse', head + '^{tree}'), check)
+  return { ...context, inputs: { ...context.inputs, head } }
 }
 
 export function localContext(baseRef, check) {

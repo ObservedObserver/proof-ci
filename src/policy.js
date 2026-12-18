@@ -44,7 +44,11 @@ export function parsePolicy(bytes) {
   if (!object(policy.checks) || !Object.keys(policy.checks).length) throw new Error('No checks')
   for (const [name, spec] of Object.entries(policy.checks)) {
     checkName(name)
-    fields(spec, 'command maxAgeSeconds publicKeys environments')
+    const optional = Object.hasOwn(spec ?? {}, 'allowTreeReceipts')
+    fields(spec, 'command maxAgeSeconds publicKeys environments' + (optional ? ' allowTreeReceipts' : ''))
+    if (optional && typeof spec.allowTreeReceipts !== 'boolean') {
+      throw new Error('allowTreeReceipts must be boolean')
+    }
     if (typeof spec.command !== 'string' || !spec.command.trim() || spec.command.includes('\0')) {
       throw new Error('Expected a test command')
     }

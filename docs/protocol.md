@@ -60,3 +60,21 @@ Only a `pull_request` event with identical head, base and workflow repository na
 Load the policy from the base commit and reject protected changes as above. Require a valid signature from an approved key, matching input fields, an approved environment, a passing result and `0 <= now - passedAt < maxAgeSeconds`. Any missing data or mismatch returns `skip=false`. Verification does not execute the command or use the network.
 
 Both event revisions are fixed by the event. The verifier makes no query for the latest state of a branch, key registry or PR. See [Security](../SECURITY.md).
+
+## Optional signed Git trailers (v2)
+
+A check can explicitly set `"allowTreeReceipts": true`. Omission or false keeps exact-commit verification. If v1 fails, the verifier may then accept a single line from the PR head commit message in this form.
+
+```text
+Proof-CI: v2.CHECK.KEY_INDEX.ENVIRONMENT_INDEX.UNIX_SECONDS.SIGNATURE
+```
+
+The decimal indexes select the check's zero-based public key and environment from the base policy. The signature is unpadded base64url Ed25519 over the UTF-8 bytes of this compact JSON array, with no whitespace, using JavaScript JSON.stringify serialization.
+
+```text
+["proof-ci.tree.v2",repository,check,base,tree,policyHash,publicKey,platform,arch,node,unixSeconds,"passed"]
+```
+
+All values except the numeric timestamp are strings. The verifier reconstructs them using the base policy, event base and head tree. The same age, repository, protected paths and merge-tree checks still apply. Multiple v2 lines for one check invalidate that check's tree evidence. Independent valid v1 evidence takes precedence.
+
+This mode signs the staged file tree before the commit ID exists. It permits reuse across different commit IDs that have identical trees and the same signed inputs. Keep it disabled for checks that depend on history, author, message, branch name, commit ID or other unmeasured inputs. The trailer becomes part of permanent Git history and includes the check name, policy indexes, timestamp and signature.
