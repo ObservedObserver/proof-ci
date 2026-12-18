@@ -1,0 +1,44 @@
+name: Pull request checks
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+permissions:
+  contents: read
+concurrency:
+  group: unit-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: project
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        id: verifier
+        continue-on-error: true
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          sparse-checkout: .github/actions/proof-ci
+          persist-credentials: false
+      - uses: ./trusted/.github/actions/proof-ci
+        id: proof
+        if: steps.verifier.outcome == 'success'
+        continue-on-error: true
+        with:
+          check: unit
+          directory: project
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: steps.proof.outcome != 'success' || steps.proof.outputs.skip != 'true'
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Run unit tests
+        if: steps.proof.outcome != 'success' || steps.proof.outputs.skip != 'true'
+        working-directory: project
+        run: |
+          npm ci
+          node --test

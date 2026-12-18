@@ -1,0 +1,111 @@
+#!/usr/bin/env node
+import { createPrivateKey, generateKeyPairSync } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { delimiter, dirname, join, resolve } from 'node:path'
+import { parseArgs } from 'node:util'
+import { git, localContext } from '../src/git.js'
+import { assertEnvironment, checkName, environment, parsePolicy } from '../src/policy.js'
+import { issue, marker, signerId, updateBody, verifyReceipt } from '../src/receipt.js'
+
+const usage = `proof-ci init OWNER/REPOSITORY
+proof-ci keygen
+proof-ci run CHECK --base REF
+proof-ci verify CHECK --base REF
+proof-ci marker CHECK --base REF
+proof-ci body CHECK --base REF < original.md > updated.md
+
+Set PROOF_CI_KEY to a private key path. Default: ~/.proof-ci/signing.pem.
+Run writes a hidden PR marker to stdout. Test output goes to stderr.`
+
+const keyFile = resolve(process.env.PROOF_CI_KEY || join(homedir(), '.proof-ci', 'signing.pem'))
+
+function readKey() {
+  return createPrivateKey(readFileSync(keyFile))
+}
+
+function ensureKey() {
+  if (!existsSync(keyFile)) {
+    mkdirSync(dirname(keyFile), { recursive: true, mode: 0o700 })
+    const { privateKey } = generateKeyPairSync('ed25519')
+    writeFileSync(keyFile, privateKey.export({ format: 'pem', type: 'pkcs8' }), { flag: 'wx', mode: 0o600 })
+    console.error('Created private key at ' + keyFile)
+  }
+  return signerId(readKey())
+}
+
+function init(repository) {
+  const filename = '.proof-ci.json'
+  if (existsSync(filename)) throw new Error('Policy already exists')
+  const policy = {
+    version: 1, repository,
+    checks: {
+      unit: {
+        command: 'node --test', maxAgeSeconds: 86400,
+        publicKeys: [ensureKey()], environments: [environment()]
+      }
+    }
+  }
+  const bytes = Buffer.from(JSON.stringify(policy, null, 2) + '\n')
+  parsePolicy(bytes)
+  writeFileSync(filename, bytes, { flag: 'wx' })
+  console.log('Created .proof-ci.json. Review the command, keys and environments before merging it into your base branch.')
+}
+
+function run(context, destination, baseRef) {
+  rmSync(destination, { force: true })
+  const { spec, inputs } = context
+  const env = environment()
+  assertEnvironment(spec, env)
+  const signer = signerId(readKey())
+  if (!spec.publicKeys.includes(signer)) throw new Error('Signing key not trusted by the base policy')
+  console.error('Running ' + inputs.check + ': ' + spec.command)
+  const childEnv = { ...process.env }
+  const pathKey = Object.keys(childEnv).find(key => key.toUpperCase() === 'PATH') ?? 'PATH'
+  childEnv[pathKey] = [dirname(process.execPath), childEnv[pathKey]].filter(Boolean).join(delimiter)
+  delete childEnv.PROOF_CI_KEY
+  delete childEnv.NODE_TEST_CONTEXT
+  const child = spawnSync(spec.command, {
+    shell: true, stdio: ['ignore', 2, 2], env: childEnv, windowsHide: true
+  })
+  if (child.error) throw child.error
+  if (child.status !== 0) throw new Error('Test command failed (' + (child.signal ?? child.status) + ')')
+  const after = localContext(baseRef, inputs.check)
+  if (after.inputs.head !== inputs.head || after.inputs.base !== inputs.base) {
+    throw new Error('Git revision changed during the test')
+  }
+  const token = issue(context, env, readKey())
+  verifyReceipt(token, context)
+  mkdirSync(dirname(destination), { recursive: true })
+  writeFileSync(destination, token + '\n', { flag: 'wx', mode: 0o600 })
+  console.log(marker(inputs.check, token))
+}
+
+function main() {
+  const { positionals, values } = parseArgs({
+    allowPositionals: true, options: { base: { type: 'string' }, help: { type: 'boolean', short: 'h' } }
+  })
+  const [command, target] = positionals
+  if (values.help || !command) return console.log(usage)
+  if (command === 'keygen' && positionals.length === 1) return console.log(ensureKey())
+  if (positionals.length !== 2) throw new Error(usage)
+  process.chdir(git('rev-parse', '--show-toplevel'))
+  if (command === 'init') return init(target)
+  if (!['run', 'verify', 'marker', 'body'].includes(command) || !values.base) throw new Error(usage)
+  const file = join(git('rev-parse', '--absolute-git-dir'), 'proof-ci', checkName(target) + '.receipt')
+  const context = localContext(values.base, target)
+  if (command === 'run') return run(context, file, values.base)
+  const token = readFileSync(file, 'utf8').trim()
+  verifyReceipt(token, context)
+  if (command === 'marker') return console.log(marker(target, token))
+  if (command === 'body') return console.log(updateBody(readFileSync(0, 'utf8'), target, token))
+  console.log('Verified ' + target + ' for ' + context.inputs.head)
+}
+
+try {
+  main()
+} catch (error) {
+  console.error('proof-ci: ' + error.message)
+  process.exitCode = 1
+}

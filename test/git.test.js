@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const cli = fileURLToPath(new URL('../bin/proof-ci.js', import.meta.url))
+const action = fileURLToPath(new URL('../src/action.js', import.meta.url))
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'proof-ci-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const cwd = join(root, 'project')
+  mkdirSync(cwd)
+  const env = { ...process.env, PROOF_CI_KEY: join(root, 'private.pem'),
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(root, 'no-config') }
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) delete env[name]
+  function exec(bin, args, extra = {}, dir = cwd, expected = 0) {
+    const run = spawnSync(bin, args, { cwd: dir, env: { ...env, ...extra }, encoding: 'utf8' })
+    assert.equal(run.status, expected, run.stderr || run.error?.message)
+    return run.stdout.trim()
+  }
+  const git = (...args) => exec('git', args)
+  const proof = (...args) => exec(process.execPath, [cli, ...args])
+  const write = (name, data) => writeFileSync(join(cwd, name), data)
+  git('init', '-b', 'main')
+  git('config', 'user.name', 'Fixture')
+  git('config', 'user.email', 'fixture@example.invalid')
+  proof('init', 'example/demo')
+  write('check.test.js', 'if (process.env.FAIL_CHECK) throw Error("failure")')
+  git('add', '.')
+  git('commit', '-m', 'chore: set policy')
+  const base = git('rev-parse', 'HEAD')
+  git('switch', '-c', 'feature')
+  write('feature.txt', 'change')
+  git('add', '.')
+  git('commit', '-m', 'feat: update fixture')
+  return { root, cwd, git, proof, write, exec, base, head: git('rev-parse', 'HEAD') }
+}
+
+test('only the tested same-repo merge can reuse the local result in a depth-two checkout', t => {
+  const { root, cwd, git, proof, exec, base, head } = fixture(t)
+  const args = ['unit', '--base', 'main']
+  const body = proof('run', ...args)
+  assert.match(body, /^<!-- proof-ci:unit proof-ci\.v1\./)
+  assert.equal(proof('marker', ...args), body)
+  assert.equal(proof('verify', ...args), 'Verified unit for ' + head)
+  git('switch', 'main')
+  git('merge', '--no-ff', 'feature', '-m', 'chore: simulate GitHub merge')
+  const merge = git('rev-parse', 'HEAD')
+  const checkout = join(root, 'runner')
+  git('clone', '--depth=2', pathToFileURL(cwd).href, checkout)
+  const repo = { full_name: 'example/demo' }
+  const pr = { body, base: { sha: base, repo }, head: { sha: head, repo } }
+  function decision(changes = {}, vars = {}) {
+    const event = join(root, 'event.json')
+    const output = join(root, 'output')
+    writeFileSync(event, JSON.stringify({ pull_request: { ...pr, ...changes } }))
+    writeFileSync(output, '')
+    exec(process.execPath, [action], {
+      GITHUB_EVENT_NAME: 'pull_request', GITHUB_REPOSITORY: 'example/demo', GITHUB_SHA: merge,
+      GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, INPUT_CHECK: 'unit', INPUT_DIRECTORY: 'runner', ...vars
+    }, root)
+    return readFileSync(output, 'utf8').trim()
+  }
+  assert.equal(decision(), 'skip=true')
+  assert.equal(decision({ body: null }), 'skip=false')
+  assert.equal(decision({ body: body + '\n' + body }), 'skip=false')
+  assert.equal(decision({ head: { sha: head, repo: { full_name: 'fork/demo' } } }), 'skip=false')
+  assert.equal(decision({ base: { sha: head, repo } }), 'skip=false')
+  assert.equal(decision({}, { GITHUB_EVENT_NAME: 'pull_request_target' }), 'skip=false')
+  assert.equal(decision({}, { INPUT_CHECK: 'other' }), 'skip=false')
+})
+
+test('failed checks invalidate the cached receipt and changed policies cannot authorize themselves', t => {
+  const { exec, cwd, git, proof, write } = fixture(t)
+  const args = ['unit', '--base', 'main']
+  const fail = (command, extra) => exec(process.execPath, [cli, command, ...args], extra, cwd, 1)
+  proof('run', ...args)
+  assert.equal(fail('run', { FAIL_CHECK: '1' }), '')
+  assert.equal(fail('marker'), '')
+  write('feature.txt', 'pending')
+  assert.equal(fail('run'), '')
+  write('.proof-ci.json', readFileSync(join(cwd, '.proof-ci.json'), 'utf8') + '\n')
+  git('commit', '-am', 'chore: change policy')
+  assert.equal(fail('run'), '')
+})

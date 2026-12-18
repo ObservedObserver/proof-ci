@@ -1,0 +1,15 @@
+name: Proof CI
+description: Verify an Ed25519 test receipt against the PR base policy and merge checkout
+inputs:
+  check:
+    description: Check identifier from .proof-ci.json
+    required: true
+  directory:
+    description: Path to the PR merge checkout relative to the workspace
+    default: '.'
+outputs:
+  skip:
+    description: Only true for a verified same-repository result
+runs:
+  using: node24
+  main: src/action.js
