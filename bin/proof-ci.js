@@ -8,7 +8,7 @@ import { ensureKey, execute, readKey } from '../src/local.js'
 import { assertEnvironment, checkName, environment, parsePolicy } from '../src/policy.js'
 import { issue, marker, signerId, updateBody, verifyReceipt } from '../src/receipt.js'
 
-const usage = `proof-ci init OWNER/REPOSITORY [--tree]
+const usage = `proof-ci init [OWNER/REPOSITORY] [--tree]
 proof-ci keygen
 proof-ci install [CHECK...] [--base origin/main] [--manual]
 proof-ci uninstall
@@ -22,6 +22,13 @@ proof-ci body CHECK --base REF < original.md > updated.md
 
 Set PROOF_CI_KEY to a private key path. Default: ~/.proof-ci/signing.pem.
 Run writes a hidden PR marker to stdout. Test output goes to stderr.`
+
+function originRepository() {
+  const url = git('remote', 'get-url', 'origin')
+  const match = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w-]+\/[\w.-]+?)\/?$/i.exec(url)
+  if (!match) throw new Error('Specify OWNER/REPOSITORY for this remote')
+  return match[1].replace(/\.git$/, '')
+}
 
 function init(repository, tree) {
   const filename = '.proof-ci.json'
@@ -89,9 +96,9 @@ function main() {
   process.chdir(git('rev-parse', '--show-toplevel'))
   if (command === 'install') return install(values.base ?? 'origin/main', positionals.slice(1), values.manual ?? false)
   if (command === 'uninstall' && positionals.length === 1) return uninstall()
+  if (command === 'init' && positionals.length <= 2) return init(target ?? originRepository(), values.tree)
   if (positionals.length !== 2) throw new Error(usage)
   if (command === 'hook') return hook(target)
-  if (command === 'init') return init(target, values.tree)
   if (!['run', 'verify', 'marker', 'body'].includes(command) || !values.base) throw new Error(usage)
   const file = join(git('rev-parse', '--absolute-git-dir'), 'proof-ci', checkName(target) + '.receipt')
   const context = localContext(values.base, target)

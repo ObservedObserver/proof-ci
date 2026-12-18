@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync,
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { commit, git, loadContext, treeContext } from './git.js'
-import { execute, readKey } from './local.js'
+import { ensureKey, execute, readKey } from './local.js'
 import { environment, sha256 } from './policy.js'
 import { signerId } from './receipt.js'
 import { assertEligible, signTrailer, verifyTrailer } from './trailer.js'
@@ -39,10 +39,19 @@ export function install(base, checks, manual) {
   if (!/^refs\/(heads|remotes)\//.test(ref)) throw new Error('Choose a local or remote-tracking base branch')
   const sha = commit(ref)
   const tree = git('rev-parse', sha + '^{tree}')
-  const signer = signerId(readKey())
   const names = [...new Set(checks.length ? checks : ['unit'])]
   const contexts = names.map(name => treeContext(sha, tree, name))
-  for (const { spec } of contexts) assertEligible(spec, environment(), signer)
+  const signer = ensureKey()
+  const env = environment()
+  for (const { inputs, spec } of contexts) {
+    try {
+      assertEligible(spec, env, signer)
+    } catch (error) {
+      const request = { check: inputs.check, publicKey: signer, environment: env }
+      throw new Error(error.message + '. Request review of .proof-ci.json on ' + ref +
+        ' and rerun installation after the update.\n' + JSON.stringify(request, null, 2))
+    }
+  }
   const policyHash = contexts[0].inputs.policyHash
   const previous = existsSync(config) ? settings() : null
   if (previous && previous.manual !== manual) throw new Error('Uninstall before switching hook modes')

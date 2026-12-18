@@ -19,6 +19,7 @@
     "SECURITY.md"
   ],
   "scripts": {
+    "setup": "node scripts/setup.js",
     "test": "node --test"
   }
 }
