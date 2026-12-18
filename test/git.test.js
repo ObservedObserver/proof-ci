@@ -16,7 +16,10 @@ function fixture(t, tree = false) {
   mkdirSync(cwd)
   const env = { ...process.env, PROOF_CI_KEY: join(root, 'private.pem'),
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(root, 'no-config') }
-  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) delete env[name]
+  // Each fixture runs its own hook in a separate repository.
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'PROOF_CI_RUNNING']) {
+    delete env[name]
+  }
   function exec(bin, args, extra = {}, dir = cwd, expected = 0) {
     const run = spawnSync(bin, args, { cwd: dir, env: { ...env, ...extra }, encoding: 'utf8' })
     assert.equal(run.status, expected, run.stderr || run.error?.message)
