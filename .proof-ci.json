@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "repository": "ObservedObserver/proof-ci",
+  "checks": {
+    "unit": {
+      "command": "node --test",
+      "maxAgeSeconds": 86400,
+      "publicKeys": [
+        "MCowBQYDK2VwAyEAWIffuUcbLQ5f23c9uvtRr3bSG6yYL8mfJDWmQ9Ermj0"
+      ],
+      "environments": [
+        {
+          "platform": "darwin",
+          "arch": "arm64",
+          "node": "24.11.1"
+        }
+      ],
+      "allowTreeReceipts": true
+    }
+  }
+}
