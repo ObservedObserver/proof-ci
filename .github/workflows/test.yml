@@ -1,23 +1,51 @@
-name: Test
+name: Proof CI live validation
 on:
-  push:
-    branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
 permissions:
   contents: read
+concurrency:
+  group: unit-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 jobs:
-  test:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        node: [22, 24]
+  unit:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          path: project
+          fetch-depth: 2
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        id: verifier
+        continue-on-error: true
         with:
-          node-version: ${{ matrix.node }}
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          sparse-checkout: src
+          persist-credentials: false
+      - name: Verify signed Git trailer
+        uses: ./trusted
+        id: proof
+        if: steps.verifier.outcome == 'success'
+        continue-on-error: true
+        with:
+          check: unit
+          directory: project
+      - name: Report receipt decision
+        env:
+          RESULT: ${{ steps.proof.outcome }}
+          SKIP: ${{ steps.proof.outputs.skip }}
+        run: |
+          echo "Verifier result: $RESULT. Skip tests: $SKIP" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: steps.proof.outcome != 'success' || steps.proof.outputs.skip != 'true'
+        with:
+          node-version: 24
           package-manager-cache: false
-      - run: npm test
+      - name: Run unit tests
+        if: steps.proof.outcome != 'success' || steps.proof.outputs.skip != 'true'
+        working-directory: project
+        run: |
+          npm ci
+          node --test
