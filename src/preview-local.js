@@ -1,5 +1,5 @@
-import { execFileSync, spawn } from 'node:child_process'
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync,
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync,
   rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
@@ -137,10 +137,12 @@ function result(config) {
   const context = preview
   const statuses = github(config, '/commits/' + head + '/statuses?per_page=100')
   const status = statuses.find(item => item.context === context && item.creator?.login === 'github-actions[bot]')
+  const description = status?.description?.replace(' #' + pr.number + ' ' + pr.base.sha, '')
   if (status?.state === 'success' && (!/^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(status.target_url) ||
-      (!pr.draft && status.description !== 'Hosted preview'))) return { head, worker, state: 'waiting' }
+      !['Local preview', 'Hosted preview'].includes(description) ||
+      (!pr.draft && description !== 'Hosted preview'))) return { head, worker, state: 'waiting' }
   return { head, worker, pr: pr.number, context, state: status?.state ?? 'waiting',
-    mode: status?.description === 'Local preview' ? 'local' : status?.description === 'Hosted preview' ? 'hosted' : null,
+    mode: description === 'Local preview' ? 'local' : description === 'Hosted preview' ? 'hosted' : null,
     url: status?.state === 'success' ? status.target_url : null }
 }
 
@@ -237,6 +239,14 @@ export function nextDigest(output) {
   return sha256(JSON.stringify(manifest))
 }
 
+// Optional Next.js generateBuildId input for apps whose public/ directory is
+// served verbatim. Always rebuild and sign the full output, including assets.
+export function nextAppId(head, builderId, policyHash) {
+  const entries = git('ls-tree', '-z', head).split('\0')
+    .filter(line => !/^040000 tree [a-f0-9]+\tpublic$/.test(line))
+  return sha256(JSON.stringify(['proof-ci.next-app.v1', builderId, policyHash, entries]))
+}
+
 function buildNext(config, root, head, cwd) {
   const input = join(root, 'input')
   const output = join(cwd, '.vercel')
@@ -265,6 +275,7 @@ function buildNext(config, root, head, cwd) {
   run('docker', ['run', '--rm', '--platform=linux/amd64', '--cap-drop=ALL', '--security-opt=no-new-privileges',
     '--pids-limit=1024', '--cpus=8', '--user', process.getuid() + ':' + process.getgid(),
     '-e', 'HOME=/tmp', '-e', 'CI=true', '-e', 'VERCEL_ENV=preview', '-e', 'VERCEL=1',
+    '-e', 'PROOF_CI_NEXT_APP_ID=' + nextAppId(head, id, config.hash),
     '-e', 'VERCEL_TELEMETRY_DISABLED=1', '-e', 'NEXT_TELEMETRY_DISABLED=1',
     '--mount', 'type=bind,src=' + input + ',dst=/input,readonly',
     '--mount', 'type=bind,src=' + output + ',dst=/output', id,
@@ -273,15 +284,32 @@ function buildNext(config, root, head, cwd) {
   return nextDigest(join(output, 'output'))
 }
 
-function upload(config, cwd, digest) {
+// The CLI reports the sum of missing file sizes, rounded for humans.
+// Do not persist provider output, which may contain credentials or build logs.
+export function missingSize(stderr) {
+  const progress = /Uploading [^\r\n]*?\([\d.]+[KMGT]?B\/([\d.]+[KMGT]?B)\)/i
+  return progress.exec(stderr)?.[1] ?? null
+}
+
+function upload(config, cwd, digest, metrics) {
   const { projectId, teamId: orgId, projectName } = config
   writeFileSync(join(cwd, '.vercel', 'project.json'), json({ projectId, orgId, projectName }), { flag: 'wx' })
   const env = { ...process.env, VERCEL_ORG_ID: orgId, VERCEL_PROJECT_ID: projectId }
   for (const name of Object.keys(env)) if (name.startsWith('GIT_')) delete env[name]
-  const output = run('vercel', ['deploy', '--prebuilt', '--yes', '--format', 'json',
-    ...(config.builder === 'nextjs' ? ['--archive=tgz'] : []),
-    '--meta', 'proofDigest=' + digest], { cwd, env, timeout: 240000 })
-  const result = JSON.parse(output)
+  const deploy = archive => spawnSync('vercel', ['deploy', '--prebuilt', '--yes', '--format', 'json',
+    ...(archive ? ['--archive=tgz'] : []), '--meta', 'proofDigest=' + digest],
+  { cwd, env, encoding: 'utf8', timeout: 420000, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })
+  metrics.strategy = 'files'
+  let response = deploy(false)
+  // Retry only a provider rejection that explicitly requests an archive.
+  if (!response.error && response.status === 1 &&
+      response.stderr.includes('Try using `--archive=tgz` to limit the amount of files you upload.')) {
+    metrics.strategy = 'archive-fallback'
+    response = deploy(true)
+  }
+  if (response.status !== 0 || response.error) throw new Error('Vercel upload failed')
+  metrics.missingSize = missingSize(response.stderr)
+  const result = JSON.parse(response.stdout)
   const deployment = result.deployment ?? result
   if (!/^dpl_[\w-]+$/.test(deployment.id)) throw new Error('Missing deployment ID')
   const remote = JSON.parse(run('vercel', ['api', '/v13/deployments/' + deployment.id, '--scope', orgId], { cwd, env }))
@@ -303,8 +331,11 @@ function progressPath(branch, head) {
 async function worker(config, base, branch, head) {
   if (!branch?.startsWith(config.prefix) || !/^[a-f0-9]{40}$/.test(head)) return
   const path = progressPath(branch, head)
+  const metrics = {}
   function report(state, reason) {
-    writeFileSync(path, json({ head, state, reason, updatedAt: Date.now() }))
+    const pending = path + '.' + process.pid
+    writeFileSync(pending, json({ head, state, reason, ...metrics, updatedAt: Date.now() }))
+    renameSync(pending, path)
   }
   let stage = 'eligibility'
   report('checking')
@@ -322,13 +353,13 @@ async function worker(config, base, branch, head) {
       stage = step
       report(step)
     }
-    await publish(config, base, branch, head, settings.index, progress, report)
+    await publish(config, base, branch, head, settings.index, progress, report, metrics)
   } catch {
     report('deferred', stage + '_failed')
   }
 }
 
-async function publish(config, base, branch, head, index, progress, report) {
+async function publish(config, base, branch, head, index, progress, report, metrics) {
   progress('waiting_for_pr')
   // Git has no post-push hook. Wait for GitHub to observe this exact revision.
   let pr
@@ -340,24 +371,41 @@ async function publish(config, base, branch, head, index, progress, report) {
   if (!pr?.draft || pr.base.sha !== base) return report('deferred', 'no_matching_draft')
   const current = () => {
     const live = findPR(config, branch, head)
-    return live?.draft && live.number === pr.number && live.base.sha === base
+    if (!live?.draft || live.number !== pr.number || live.base.sha !== base) return false
+    const decision = github(config, '/commits/' + head + '/statuses?per_page=100')
+      .find(s => s.context === preview && s.creator?.login === 'github-actions[bot]' &&
+        s.description?.includes('#' + pr.number + ' '))
+    return !decision || decision.description === 'Waiting #' + pr.number + ' ' + base
   }
+  if (!current()) return report('superseded')
+  let announced = false
   const root = mkdtempSync(join(tmpdir(), 'proof-ci-preview-'))
   try {
     progress('announce')
     github(config, '/statuses/' + head, announce(config, pr, index, readKey()))
+    announced = true
     progress('build')
+    const started = Date.now()
     const cwd = join(root, 'deploy')
     const digest = config.builder === 'nextjs'
       ? buildNext(config, root, head, cwd)
       : bundle(build(root, head), cwd)
+    metrics.buildMs = Date.now() - started
     if (!current()) return report('superseded')
     progress('upload')
-    const deployment = upload(config, cwd, digest)
+    const uploading = Date.now()
+    const deployment = upload(config, cwd, digest, metrics)
+    metrics.uploadMs = Date.now() - uploading
     if (!current()) return report('superseded')
     progress('attest')
     github(config, '/statuses/' + head, attest(config, pr, deployment, index, readKey()))
+    announced = false
     report('submitted')
+  } catch (error) {
+    if (announced && current()) {
+      github(config, '/statuses/' + head, announce(config, pr, index, readKey(), undefined, 'deferred'))
+    }
+    throw error
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

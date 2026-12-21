@@ -43,8 +43,45 @@ proof-ci preview status
 
 Read the JSON for the current branch and HEAD. `ok` indicates that the query ran. Wait for `state: "success"` and use `url`. Report `mode` as `local` or `hosted`. Other states include `no_matching_pr`, `waiting`, `pending`, `failure` and `error`. The optional worker record has a phase and an optional reason, such as `protected_change`, `outdated_base`, `build_failed` or `upload_failed`. A submitted artifact can still be rejected by the coordinator. The status is informational. Recheck the SHA before sharing a URL.
 
-A draft waits about 20 seconds for evidence. A signed build announcement extends this to about four minutes for static or twelve for Next.js. Missing, invalid or stale evidence selects hosted execution. A ready PR always requests a fresh hosted tree on opening, readiness or a new update. The coordinator checks for a live matching PR and a successful Vercel bot Preview deployment before reporting the result. Superseded work can still incur compute charges. Budget for the Actions runner while it waits and for Vercel deployment processing.
+The PR job reads the signed build announcement, leaves the preview status pending and exits. An announcement is valid for four minutes for static output or twelve for Next.js. An absent or expired announcement at kickoff selects a source build. An early valid receipt can complete the preview immediately. A signed failure after announcement requests hosted fallback. The worker checks the live PR before publishing. A ready PR requires a fresh hosted build even when the SHA already has a local preview.
+
+GitHub [status events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#status) wake short jobs for receipts, failure notices and terminal Vercel statuses on temporary refs. The job checks the latest PR, signed evidence or bot-owned candidate, matching tree and Vercel deployment record. The URL comes from verified evidence. Jobs queue to avoid racing on comments or creating duplicate refs. A green kickoff job only means dispatch succeeded. Check **Proof CI / preview** before sharing a link.
+
+## Transfers and costs
+
+The worker submits the complete validated output with `vercel deploy --prebuilt`. The CLI checks file hashes and uploads missing content. A new project or changed build output can require substantial uploads. Only an explicit provider file limit suggesting an archive triggers a compressed retry. The signer covers the full output digest, including unchanged files. Every push still builds a fresh snapshot.
+
+- `worker.buildMs` measures local build and validation time.
+- `worker.uploadMs` includes deployment processing and the provider identity check.
+- `worker.strategy` is `files` or `archive-fallback`. `worker.missingSize` is the CLI's rounded missing payload for the successful attempt. A null value means no measurement. Retries and protocol overhead are excluded.
+
+Count both short jobs and any fallback jobs. GitHub [rounds each job separately](https://docs.github.com/en/billing/reference/actions-runner-pricing). The example uses ubuntu-slim. Compare the total with the previous runner class and account for included minutes. [Vercel processing](https://vercel.com/docs/pricing) can still incur charges on prebuilt deployments.
+
+### Next.js build IDs and static assets
+
+Next.js can embed a different build ID in every HTML and React Server Component file on each build. File uploads can then exceed the size of an archive even for a one-byte edit. Measure the first upload and subsequent edits separately. The local Linux builder exposes `PROOF_CI_NEXT_APP_ID`, a hash of the builder image ID, preview policy and committed top-level tree entries excluding the `public/` directory. Projects can opt in with [generateBuildId](https://nextjs.org/docs/app/api-reference/config/next-config-js/generateBuildId) in next.config.ts.
+
+```ts
+const appId = process.env.PROOF_CI_NEXT_APP_ID
+const nextConfig = {
+  ...(process.env.VERCEL_ENV === 'preview' && appId && /^[a-f0-9]{64}$/.test(appId)
+    ? { generateBuildId: async () => appId }
+    : {}),
+}
+```
+
+Only use this when public files are independent, served verbatim and never inputs to code generation, imports, asset manifests or server logic. Keep all other build inputs reproducible. Reconsider the setting before adding mutable data, secrets or environment-dependent builds. Leave production and hosted previews on their usual IDs. The ID enables byte reuse. Authorization still depends on a fresh signed receipt for the full commit and validated output. Code or lockfile edits can invalidate most pages.
 
 ## Recovery
 
-A failed deployment or missing native Vercel report fails the preview status. Inspect the Actions log and Vercel deployment, then rerun the workflow for the current head. Cancellation can leave a pending status or an orphaned temporary branch. Check the run and tip before removing a leftover ref. For rollback, restore automatic Git deployments and disable the coordinator together. Remove the preview hook with `proof-ci preview uninstall`. The regular commit hook and test policy are independent.
+There is no scheduled poll or automatic wakeup at expiry. If a worker disappears, the GitHub event is lost or the Vercel deployment record arrives late, use Actions → Proof CI previews → Run workflow on main with the PR number. Agents can run the following command with the actual PR number.
+
+```sh
+gh workflow run proof-ci-preview.yml --ref main -f pr=42
+```
+
+This checks an outstanding source deployment or requests a hosted build for the current head. An unresolved source build older than 15 minutes fails on the next check. Dispatch again to retry after investigating. A new push or marking ready also starts verification. Cancellation can leave an orphaned temporary branch. Check ownership and tip before removing it. For rollback, restore automatic Git deployments and disable the coordinator together. Remove the preview hook with `proof-ci preview uninstall`. The regular commit hook and test policy are independent.
+
+## Upgrade
+
+Replace the installed coordinator and workflow together from the reviewed `src/preview.js` and `examples/vercel-preview.yml`, retaining the configured branch prefix. Merge into main before testing events. Update the external CLI, fetch main, run `proof-ci preview uninstall` and then `proof-ci preview install`. Keep the existing policy and keys.

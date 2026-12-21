@@ -2,7 +2,6 @@
 // Keep this module independent of the application, package manager and PR checkout.
 import { createHash, createPublicKey, randomUUID, sign, verify } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { setTimeout as sleep } from 'node:timers/promises'
 
 export const artifact = 'Proof CI / artifact'
 export const preview = 'Proof CI / preview'
@@ -42,26 +41,27 @@ export function policy(bytes) {
   return { ...data, hash: createHash('sha256').update(bytes).digest('hex') }
 }
 
-function intent(config, pr, index, time) {
-  return Buffer.from(JSON.stringify(['proof-ci.building.v1', config.hash, pr.number,
+function intent(config, pr, index, time, kind) {
+  return Buffer.from(JSON.stringify(['proof-ci.' + kind + '.v1', config.hash, pr.number,
     pr.base.sha, pr.head.ref, pr.head.sha, index, time]))
 }
 
-export function announce(config, pr, index, privateKey, time = seconds()) {
-  const signature = sign(null, intent(config, pr, index, time), privateKey)
+export function announce(config, pr, index, privateKey, time = seconds(), kind = 'building') {
+  const signature = sign(null, intent(config, pr, index, time, kind), privateKey)
   return { context: preview, state: 'pending',
-    description: ['building', index, time, signature.toString('base64url')].join('.') }
+    description: [kind, index, time, signature.toString('base64url')].join('.') }
 }
 
-function building(config, pr, status) {
+function signal(config, pr, status) {
   if (status.context !== preview || status.state !== 'pending') return false
-  const match = /^building\.(\d+)\.(\d{10})\.([\w-]{86})$/.exec(status.description)
+  const match = /^(building|deferred)\.(\d+)\.(\d{10})\.([\w-]{86})$/.exec(status.description)
   if (!match) return false
-  const index = Number(match[1])
-  const time = Number(match[2])
+  const index = Number(match[2])
+  const time = Number(match[3])
   const age = seconds() - time
-  return age >= 0 && age < 240 && !!config.builders[index] && verify(null,
-    intent(config, pr, index, time), key(config.builders[index].publicKey), Buffer.from(match[3], 'base64url'))
+  return age >= 0 && age < (config.builder === 'nextjs' ? 720 : 240) && !!config.builders[index] && verify(null,
+    intent(config, pr, index, time, match[1]), key(config.builders[index].publicKey),
+    Buffer.from(match[4], 'base64url')) && match[1]
 }
 
 function message(config, pr, deployment, index, time) {
@@ -91,7 +91,7 @@ export function verifyArtifact(config, pr, status, now = seconds()) {
   const index = Number(match[1])
   const time = Number(match[2])
   const bytes = message(config, pr, { id, url, digest, readyState: 'READY', target: null }, index, time)
-  if (time > now || now - time >= 600 ||
+  if (!config.builders[index] || time > now || now - time >= 600 ||
       !verify(null, bytes, key(config.builders[index].publicKey), Buffer.from(match[3], 'base64url'))) {
     throw new Error('Invalid or expired artifact receipt')
   }
@@ -116,67 +116,6 @@ async function request(url, token, body, method = body ? 'POST' : 'GET') {
   if (response.status !== 204) return response.json()
 }
 
-async function waitForArtifact(config, pr, { github, pause }, current) {
-  // Give a worker time to see the PR. Extend the window only for an enrolled builder.
-  let attempts = 5
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    if (attempt) await pause(5000)
-    if (!await current()) return
-    const statuses = await github('/commits/' + pr.head.sha + '/statuses?per_page=100')
-    const status = statuses.find(item => item.context === artifact)
-    if (!status) {
-      if (statuses.some(item => building(config, pr, item))) attempts = config.builder === 'nextjs' ? 145 : 49
-      continue
-    }
-    try {
-      return verifyArtifact(config, pr, status)
-    } catch {
-      return
-    }
-  }
-}
-
-// A second ref at the same SHA can be deduplicated. Use a fresh empty commit
-// whose tree exactly matches the PR head and leave the contributor's branch alone.
-async function buildSource(config, pr, { github, pause }, current) {
-  const head = await github('/git/commits/' + pr.head.sha)
-  if (head.sha !== pr.head.sha || !sha.test(head.tree.sha)) throw new Error('Wrong PR commit')
-  const branch = 'proof-ci-hosted/' + pr.number + '-' + randomUUID()
-  const candidate = await github('/git/commits', {
-    tree: head.tree.sha, parents: [head.sha], message: 'ci: build ' + branch + ' from ' + head.sha
-  })
-  if (!sha.test(candidate.sha) || candidate.tree.sha !== head.tree.sha ||
-      candidate.parents.length !== 1 || candidate.parents[0].sha !== head.sha) {
-    throw new Error('Wrong acceptance commit')
-  }
-  if (!await current()) return
-  const ref = 'heads/' + branch
-  await github('/git/refs', { ref: 'refs/' + ref, sha: candidate.sha })
-  try {
-    for (let attempt = 0; attempt < 90; attempt++) {
-      await pause(10000)
-      if (attempt % 3 === 0 && !await current()) return
-      const deployments = await github('/deployments?sha=' + candidate.sha + '&environment=Preview')
-      for (const d of deployments) {
-        if (d.sha !== candidate.sha || d.creator?.login !== 'vercel[bot]' || d.environment !== 'Preview') continue
-        const [status] = await github('/deployments/' + d.id + '/statuses')
-        if (status?.creator?.login !== 'vercel[bot]' || status.state !== 'success') continue
-        const url = status.environment_url
-        if (urlPattern.test(url) && url.startsWith('https://' + config.projectName + '-')) return url
-      }
-      if (attempt % 3 === 0) {
-        const statuses = await github('/commits/' + candidate.sha + '/statuses')
-        const status = statuses.find(s => s.creator?.login === 'vercel[bot]' && s.context === 'Vercel')
-        if (['error', 'failure'].includes(status?.state)) throw new Error('Vercel source build failed')
-      }
-    }
-    throw new Error('No matching Vercel Preview deployment')
-  } finally {
-    const live = await github('/git/ref/' + ref)
-    if (live.object.sha === candidate.sha) await github('/git/refs/' + ref, undefined, 'DELETE')
-  }
-}
-
 async function comment(github, pr, text, current) {
   const path = '/issues/' + pr.number + '/comments'
   const comments = await github(path + '?per_page=100')
@@ -187,51 +126,179 @@ async function comment(github, pr, text, current) {
   else await github(path, { body })
 }
 
-export async function coordinate(config, pr, api) {
+const bot = s => s.creator?.login === 'github-actions[bot]' && s.context === preview
+const statuses = head => '/commits/' + head + '/statuses?per_page=100'
+const candidateMessage = /^ci: build (proof-ci-hosted\/(\d+)-[0-9a-f-]{36}) from ([a-f0-9]{40})$/
+const pending = /^Source #(\d+) (draft|ready) ([a-f0-9]{40}) ([a-f0-9]{40})$/
+
+// A fresh same-tree commit prevents Git integration deduplication. Record the
+// candidate before creating the ref so even an immediate callback can resume.
+async function startSource(pr, github, current, publish) {
+  const head = await github('/git/commits/' + pr.head.sha)
+  if (head.sha !== pr.head.sha || !sha.test(head.tree.sha)) throw new Error('Wrong PR commit')
+  const branch = 'proof-ci-hosted/' + pr.number + '-' + randomUUID()
+  const candidate = await github('/git/commits', {
+    tree: head.tree.sha, parents: [head.sha], message: 'ci: build ' + branch + ' from ' + head.sha
+  })
+  if (!sha.test(candidate.sha) || candidate.tree.sha !== head.tree.sha ||
+      candidate.parents.length !== 1 || candidate.parents[0].sha !== head.sha) {
+    throw new Error('Wrong acceptance commit')
+  }
+  if (!await current()) return { state: 'superseded' }
+  await publish('pending', ['Source', '#' + pr.number, pr.draft ? 'draft' : 'ready', pr.base.sha, candidate.sha].join(' '))
+  await github('/git/refs', { ref: 'refs/heads/' + branch, sha: candidate.sha })
+  return { state: 'pending', mode: 'Hosted', candidate: candidate.sha }
+}
+
+async function sourceResult(config, github, candidate, created, pr) {
+  const commit = await github('/git/commits/' + candidate)
+  const head = await github('/git/commits/' + pr.head.sha)
+  const match = candidateMessage.exec(commit.message)
+  if (!match || Number(match[2]) !== pr.number || match[3] !== pr.head.sha ||
+      commit.sha !== candidate || commit.tree.sha !== head.tree.sha ||
+      commit.parents.length !== 1 || commit.parents[0].sha !== pr.head.sha) {
+    throw new Error('Wrong acceptance commit')
+  }
+  const deployments = await github('/deployments?sha=' + candidate + '&environment=Preview')
+  for (const d of deployments) {
+    if (d.sha !== candidate || d.creator?.login !== 'vercel[bot]' || d.environment !== 'Preview') continue
+    const [status] = await github('/deployments/' + d.id + '/statuses')
+    if (status?.creator?.login !== 'vercel[bot]' || status.state !== 'success') continue
+    const url = status.environment_url
+    if (urlPattern.test(url) && url.startsWith('https://' + config.projectName + '-')) return url
+  }
+  const reports = await github(statuses(candidate))
+  const status = reports.find(s => s.creator?.login === 'vercel[bot]' && s.context === 'Vercel')
+  if (['error', 'failure'].includes(status?.state)) throw new Error('Vercel source build failed')
+  if (Date.now() - Date.parse(created) >= 900000) throw new Error('No matching Vercel Preview deployment')
+}
+
+async function removeCandidate(github, candidate, number, head) {
+  const commit = await github('/git/commits/' + candidate)
+  const match = candidateMessage.exec(commit.message)
+  if (!match || Number(match[2]) !== number || match[3] !== head || commit.sha !== candidate ||
+      commit.parents.length !== 1 || commit.parents[0].sha !== head) return
+  const ref = 'heads/' + match[1]
+  const refs = await github('/git/matching-refs/' + ref)
+  if (refs.some(r => r.ref === 'refs/' + ref && r.object.sha === candidate)) {
+    await github('/git/refs/' + ref, undefined, 'DELETE')
+  }
+}
+
+export async function coordinate(config, pr, { github }, trigger = 'opened') {
   if (!eligible(config, pr)) return { state: 'ignored' }
-  const { github } = api
   const current = async () => {
     const live = await github('/pulls/' + pr.number)
     return eligible(config, live) && live.head.sha === pr.head.sha && live.base.sha === pr.base.sha &&
       live.head.ref === pr.head.ref && live.draft === pr.draft
   }
-  const context = preview
   const publish = (state, description, url) => github('/statuses/' + pr.head.sha,
-    { context, state, description, target_url: url })
+    { context: preview, state, description, target_url: url })
   const stale = { state: 'superseded' }
   if (!await current()) return stale
-  await publish('pending', pr.draft ? 'Waiting for preview' : 'Building from source')
+  let records = await github(statuses(pr.head.sha))
+  const previous = records.find(s => bot(s) && s.description?.includes('#' + pr.number + ' '))
+  const match = previous?.state === 'pending' && pending.exec(previous.description)
+  const resume = match && match[2] === (pr.draft ? 'draft' : 'ready') && match[3] === pr.base.sha
+  const scope = '#' + pr.number + ' ' + pr.base.sha
+  const waiting = previous?.description === 'Waiting ' + scope && previous.state === 'pending'
+  const manual = trigger === 'workflow_dispatch'
+  if (trigger === 'status' && previous?.state !== 'pending') return { state: 'ignored' }
+  if (!manual && previous?.state === 'success' && previous.description.endsWith(scope) &&
+      (pr.draft || previous.description.startsWith('Hosted preview ')) &&
+      !['reopened', 'ready_for_review', 'converted_to_draft'].includes(trigger)) return { state: 'ignored' }
+
+  if (match && !resume) await removeCandidate(github, match[4], pr.number, pr.head.sha)
+  let cleanup
   try {
-    await comment(github, pr, 'Building…', current)
-    let url = pr.draft && await waitForArtifact(config, pr, api, current)
-    const mode = url ? 'Local' : 'Hosted'
-    if (!url) {
-      if (!await current()) return stale
-      url = await buildSource(config, pr, api, current)
+    let url
+    if (resume) {
+      const candidate = match[4]
+      cleanup = () => removeCandidate(github, candidate, pr.number, pr.head.sha)
+      url = await sourceResult(config, github, candidate, previous.created_at, pr)
+      if (!url) {
+        cleanup = undefined
+        return { state: 'pending', mode: 'Hosted', candidate }
+      }
+    } else {
+      if (!waiting) {
+        await publish('pending', 'Waiting ' + scope)
+        await comment(github, pr, 'Building…', current)
+        records = await github(statuses(pr.head.sha))
+      }
+      if (pr.draft && !manual) {
+        for (const record of records) {
+          if (record.context !== artifact) continue
+          try {
+            url = verifyArtifact(config, pr, record)
+            break
+          } catch { /* Ignore unsigned or stale results. */ }
+        }
+        if (!url && records.map(s => signal(config, pr, s)).find(Boolean) === 'building') {
+          return { state: 'pending', mode: 'Local' }
+        }
+      }
+      if (!url) return await startSource(pr, github, current, publish)
     }
-    if (!url || !await current()) return stale
+    const mode = resume ? 'Hosted' : 'Local'
+    if (!await current()) return stale
     await comment(github, pr, '[' + mode + ' preview](' + url + ')', current)
     if (!await current()) return stale
-    await publish('success', mode + ' preview', url)
+    await publish('success', mode + ' preview ' + scope, url)
     return { state: 'success', mode, url }
   } catch (error) {
     if (await current()) {
-      await publish('failure', 'Preview failed. See Actions logs.')
+      await publish('failure', 'Preview failed ' + scope)
       await comment(github, pr, 'Preview failed. See Actions logs.', current)
     }
     throw error
+  } finally {
+    if (cleanup) await cleanup()
   }
+}
+
+// A webhook only wakes the coordinator. Re-read the live PR and the bot's
+// status on its head. Never publish a URL or delete a ref from event data.
+export async function handle(config, name, event, api) {
+  const { github } = api
+  if (name === 'pull_request_target') {
+    return coordinate(config, event.pull_request, api, event.action)
+  }
+  if (name === 'workflow_dispatch' && /^[1-9]\d*$/.test(event.inputs?.pr)) {
+    return coordinate(config, await github('/pulls/' + event.inputs.pr), api, name)
+  }
+  if (name !== 'status' || !sha.test(event.sha)) throw new Error('Unexpected preview event')
+  if (event.context === 'Vercel') {
+    const commit = await github('/git/commits/' + event.sha)
+    const match = candidateMessage.exec(commit.message)
+    if (!match) return { state: 'ignored' }
+    const [, , number, head] = match
+    const pr = await github('/pulls/' + number)
+    const records = await github(statuses(head))
+    const owner = records.find(s => {
+      const source = pending.exec(s.description)
+      return bot(s) && s.state === 'pending' && source?.[4] === event.sha && source[1] === number
+    })
+    if (!owner) return { state: 'ignored' }
+    if (!eligible(config, pr) || pr.head.sha !== head || records.find(s => bot(s) && s.description?.includes('#' + number + ' ')) !== owner) {
+      await removeCandidate(github, event.sha, pr.number, head)
+      return { state: 'superseded' }
+    }
+    return coordinate(config, pr, api, name)
+  }
+  const pulls = await github('/commits/' + event.sha + '/pulls?per_page=100')
+  const results = []
+  for (const pr of pulls) {
+    if (eligible(config, pr) && pr.head.sha === event.sha) results.push(await coordinate(config, pr, api, name))
+  }
+  return results
 }
 
 export async function run() {
   const config = policy(readFileSync(policyFile))
   const { GITHUB_EVENT_NAME, GITHUB_REPOSITORY, GITHUB_EVENT_PATH, GITHUB_TOKEN } = process.env
-  if (GITHUB_EVENT_NAME !== 'pull_request_target' || GITHUB_REPOSITORY !== config.repository) {
-    throw new Error('Unexpected workflow or repository')
-  }
-  const pr = JSON.parse(readFileSync(GITHUB_EVENT_PATH)).pull_request
-  const result = await coordinate(config, pr, {
-    pause: sleep,
+  if (GITHUB_REPOSITORY !== config.repository) throw new Error('Unexpected repository')
+  const result = await handle(config, GITHUB_EVENT_NAME, JSON.parse(readFileSync(GITHUB_EVENT_PATH)), {
     github: (path, body, method) => request('https://api.github.com/repos/' + config.repository + path,
       GITHUB_TOKEN, body, method)
   })

@@ -6,7 +6,7 @@ A coding agent that uses Git's normal commit flow inherits the [installed hook](
 
 Stage the intended changes, commit, push and open the PR as usual. The hook runs the configured checks, signs the staged tree and appends the receipts. No agent needs to copy a signature or patch a PR description. A commit created by a service or library that skips Git hooks will use regular CI unless other valid evidence exists.
 
-For the separate [Vercel pilot](vercel.md), push an enrolled branch and open a draft PR. Use `proof-ci preview status` for the current head, worker progress, deployment mode and URL. Wait for a hosted preview after marking ready. Keep native test receipts and deployment status separate.
+For the separate [Vercel pilot](vercel.md), push an enrolled branch and open a draft PR. Use `proof-ci preview status` for the current head, worker progress, deployment mode and URL. A completed Actions kickoff can still mean the preview is pending. Wait for a hosted preview after marking ready. If a builder disappears, dispatch the [recovery workflow](vercel.md#recovery) for the PR. Keep native test receipts and deployment status separate.
 
 ## Earlier feedback
 
