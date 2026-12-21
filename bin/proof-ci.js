@@ -9,6 +9,8 @@ import { assertEnvironment, checkName, environment, parsePolicy } from '../src/p
 import { issue, marker, signerId, updateBody, verifyReceipt } from '../src/receipt.js'
 
 const usage = `proof-ci init [OWNER/REPOSITORY] [--tree] [--workflow]
+proof-ci preview init [--prefix preview/] [--builder static|nextjs]
+proof-ci preview enable|install|status|uninstall
 proof-ci keygen
 proof-ci install [CHECK...] [--base origin/main] [--manual]
 proof-ci uninstall
@@ -82,10 +84,10 @@ function run(context, destination, baseRef) {
   console.log(marker(inputs.check, token))
 }
 
-function main() {
+async function main() {
   const { positionals, values } = parseArgs({
     allowPositionals: true, options: {
-      base: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+      builder: { type: 'string' }, prefix: { type: 'string' }, base: { type: 'string' }, help: { type: 'boolean', short: 'h' },
       manual: { type: 'boolean' }, tree: { type: 'boolean' }, workflow: { type: 'boolean' }
     }
   })
@@ -108,6 +110,20 @@ function main() {
     return
   }
   process.chdir(git('rev-parse', '--show-toplevel'))
+  if (command === 'preview') {
+    try {
+      const { previewCommand } = await import('../src/preview-local.js')
+      const result = await previewCommand(positionals.slice(1), values, originRepository)
+      if (result) console.log(JSON.stringify({ ok: true, ...result }))
+    } catch (error) {
+      if (target === 'push' || target === 'worker') console.error('Proof CI Preview: deferring to hosted build')
+      else {
+        console.log(JSON.stringify({ ok: false, error: error.message }))
+        process.exitCode = 1
+      }
+    }
+    return
+  }
   if (command === 'install') return install(values.base ?? 'origin/main', positionals.slice(1), values.manual ?? false)
   if (command === 'uninstall' && positionals.length === 1) return uninstall()
   if (command === 'init' && positionals.length <= 2) {
@@ -127,7 +143,7 @@ function main() {
 }
 
 try {
-  main()
+  await main()
 } catch (error) {
   console.error('proof-ci: ' + error.message)
   process.exitCode = 1
