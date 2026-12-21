@@ -8,8 +8,8 @@ import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { encodeKey, environment } from '../src/policy.js'
-import { bundle, checkedDeployment, nextDigest } from '../src/preview-local.js'
-import { announce, attest, coordinate, image, policy, policyFile, preview, verifyArtifact } from '../src/preview.js'
+import { bundle, checkedDeployment, missingSize, nextDigest } from '../src/preview-local.js'
+import { announce, attest, coordinate, handle, image, policy, policyFile, preview, verifyArtifact } from '../src/preview.js'
 
 const { privateKey, publicKey } = generateKeyPairSync('ed25519')
 const repo = { full_name: 'org/demo', id: 123 }
@@ -57,10 +57,14 @@ function provider(live = pr, evidence = [], built = source) {
   const candidate = 'c'.repeat(40)
   const tree = { sha: 'd'.repeat(40) }
   const api = {
-    live, comments, statuses, builds, waits: 0,
-    pause() { api.waits++ },
+    live, comments, statuses, builds, evidence, candidate,
+    callback: { sha: candidate, context: 'Vercel' },
     github(path, body, method) {
       if (path === '/pulls/7') return api.live
+      if (path === '/commits/' + pr.head.sha + '/pulls?per_page=100') return [api.live]
+      if (path === '/git/commits/' + candidate) {
+        return { sha: candidate, tree, message: builds[0].message, parents: [{ sha: pr.head.sha }] }
+      }
       if (path === '/git/commits/' + pr.head.sha) return { sha: pr.head.sha, tree }
       if (path === '/git/commits') {
         builds.push(body)
@@ -72,15 +76,22 @@ function provider(live = pr, evidence = [], built = source) {
         api.ref = body.ref.slice(5)
         return
       }
-      if (path === '/git/ref/' + api.ref) return { object: { sha: candidate } }
+      if (path === '/git/matching-refs/' + api.ref) {
+        return api.deleted ? [] : [{ ref: 'refs/' + api.ref, object: { sha: api.tip ?? candidate } }]
+      }
       if (path === '/git/refs/' + api.ref && method === 'DELETE') { api.deleted = true; return }
       const creator = { login: 'vercel[bot]' }
       if (path === '/deployments?sha=' + candidate + '&environment=Preview') {
-        return [{ id: 5, sha: candidate, environment: 'Preview', creator }]
+        return api.failed ? [] : [{ id: 5, sha: candidate, environment: 'Preview', creator: api.creator ?? creator }]
       }
       if (path === '/deployments/5/statuses') return [{ creator, state: 'success', environment_url: 'https://' + built.url }]
-      if (path.startsWith('/commits/')) return evidence
-      if (path === '/statuses/' + pr.head.sha) return statuses.push(body)
+      if (path === '/commits/' + candidate + '/statuses?per_page=100') {
+        return api.failed ? [{ creator, state: 'failure', context: 'Vercel' }] : []
+      }
+      if (path.startsWith('/commits/')) return [...statuses].reverse().concat(evidence)
+      if (path === '/statuses/' + pr.head.sha) {
+        return statuses.push({ ...body, creator: { login: 'github-actions[bot]' } })
+      }
       if (path === '/issues/7/comments?per_page=100') return comments
       if (path === '/issues/7/comments') return comments.push({ ...body, user: { login: 'github-actions[bot]' }, id: 4 })
       if (path === '/issues/comments/4' && method === 'PATCH') return Object.assign(comments[0], body)
@@ -97,7 +108,13 @@ test('draft reuses local URL, ready on the identical SHA requires fresh hosted s
   assert.equal(api.statuses.at(-1).context, preview)
   assert.equal(api.builds.length, 0)
   api.live = { ...pr, draft: false }
-  const ready = await coordinate(config, api.live, api)
+  const started = await coordinate(config, api.live, api, 'ready_for_review')
+  assert.equal(started.state, 'pending')
+  assert.equal(api.deleted, undefined)
+  api.creator = { login: 'not-vercel' }
+  assert.equal((await coordinate(config, api.live, api, 'ready_for_review')).candidate, started.candidate)
+  api.creator = undefined
+  const ready = await handle(config, 'status', api.callback, api)
   assert.equal(ready.url, 'https://' + source.url)
   assert.equal(api.statuses.at(-1).context, preview)
   assert.equal(api.comments.length, 1)
@@ -109,11 +126,12 @@ test('draft reuses local URL, ready on the identical SHA requires fresh hosted s
   assert.equal(api.builds[0].target, undefined)
 })
 
-test('timeout and invalid evidence fall back, forks and unrelated branches do nothing', async () => {
+test('missing and invalid evidence fall back, forks and unrelated branches do nothing', async () => {
   for (const evidence of [[], [{ ...attest(config, pr, local, 0, privateKey), description: 'fake' }]]) {
     const api = provider(pr, evidence)
     await coordinate(config, pr, api)
-    assert.equal(api.waits, evidence.length ? 1 : 5)
+    assert.equal(api.statuses.at(-1).state, 'pending')
+    await handle(config, 'status', api.callback, api)
     assert.equal(api.builds.length, 1)
     assert.equal(api.statuses.at(-1).target_url, 'https://' + source.url)
   }
@@ -123,25 +141,70 @@ test('timeout and invalid evidence fall back, forks and unrelated branches do no
   }
 })
 
-test('only a signed build announcement extends the draft wait', async () => {
+test('signed worker releases the runner, receipt resumes once and survives duplicate events', async () => {
+  const api = provider(pr, [announce(config, pr, 0, privateKey)])
+  assert.deepEqual(await coordinate(config, pr, api), { state: 'pending', mode: 'Local' })
+  assert.equal(api.builds.length, 0)
+  const event = { sha: pr.head.sha, context: 'Proof CI / artifact' }
+  api.evidence.unshift(attest(config, pr, local, 0, privateKey))
+  assert.equal((await handle(config, 'status', event, api))[0].url, local.url)
+  assert.equal((await handle(config, 'status', event, api))[0].state, 'ignored')
+  assert.equal(api.statuses.length, 2)
+  assert.equal(api.comments.length, 1)
+  assert.equal(api.builds.length, 0)
+})
+
+test('deferred signatures cannot be forged by relabeling an announcement', async () => {
   const status = announce(config, pr, 0, privateKey)
-  for (const evidence of [status, { ...status, description: 'building' }]) {
-    const api = provider(pr, [evidence])
+  const api = provider(pr, [status])
+  await coordinate(config, pr, api)
+  const event = { sha: pr.head.sha, context: preview }
+  api.evidence.unshift({ ...status, description: status.description.replace('building', 'deferred') })
+  assert.equal((await handle(config, 'status', event, api))[0].mode, 'Local')
+  api.evidence.unshift(announce(config, pr, 0, privateKey, undefined, 'deferred'))
+  assert.equal((await handle(config, 'status', event, api))[0].mode, 'Hosted')
+  assert.equal(api.builds.length, 1)
+  api.failed = true
+  await assert.rejects(handle(config, 'status', api.callback, api), /source build failed/)
+  assert.equal(api.statuses.at(-1).state, 'failure')
+  assert.equal(api.deleted, true)
+})
+
+test('manual dispatch can recover a lost callback and expired claims fall back immediately', async () => {
+  for (const age of [0, 241]) {
+    const api = provider(pr, [announce(config, pr, 0, privateKey, Math.floor(Date.now() / 1000) - age)])
     await coordinate(config, pr, api)
-    assert.equal(api.waits, evidence === status ? 49 : 5)
+    assert.equal(api.builds.length, age ? 1 : 0)
+    const event = { inputs: { pr: '7' } }
+    if (!age) await handle(config, 'workflow_dispatch', event, api)
+    api.creator = { login: 'unexpected' }
+    assert.equal((await handle(config, 'status', api.callback, api)).state, 'pending')
+    api.creator = undefined
+    assert.equal((await handle(config, 'workflow_dispatch', event, api)).state, 'success')
+    assert.equal(api.builds.length, 1)
   }
 })
 
-test('force-push suppresses stale results and wrong hosted SHA fails the check', async () => {
-  const api = provider()
-  api.pause = () => { api.live = { ...pr, head: { ...pr.head, sha: pr.base.sha } } }
-  assert.equal((await coordinate(config, pr, api)).state, 'superseded')
-  assert.equal(api.builds.length, 0)
-  assert.equal(api.statuses.length, 1)
+test('force-push suppresses stale callbacks, protects moved refs and wrong hosted SHA fails', async () => {
+  for (const moved of [true, false]) {
+    const api = provider()
+    await coordinate(config, pr, api)
+    if (moved) api.tip = pr.base.sha
+    api.live = { ...pr, head: { ...pr.head, sha: pr.base.sha } }
+    assert.equal((await handle(config, 'status', api.callback, api)).state, 'superseded')
+    assert.equal(!!api.deleted, !moved)
+    assert.equal(api.statuses.at(-1).state, 'pending')
+  }
   const ready = { ...pr, draft: false }
   const wrong = provider(ready, [], { ...source, gitSource: { ...source.gitSource, sha: pr.base.sha } })
   await assert.rejects(coordinate(config, ready, wrong), /Wrong acceptance commit/)
   assert.equal(wrong.statuses.at(-1).state, 'failure')
+})
+
+test('missing upload size is measured only from CLI progress', () => {
+  assert.equal(missingSize('Uploading [====] (41.1MB/164.5MB)'), '164.5MB')
+  assert.equal(missingSize('Uploading [   ] (0.0B/83KB)'), '83KB')
+  assert.equal(missingSize('Ready'), null)
 })
 
 function directory(t) {
@@ -252,6 +315,7 @@ test('installed hook builds only the pushed commit and posts verifiable evidence
       const fs = require('fs')
       if (process.argv.includes('--input')) {
         const body = fs.readFileSync(0)
+        if (JSON.parse(body).description.startsWith('deferred.')) fs.writeFileSync(process.env.TEST_ROOT+'/failure', body)
         if (JSON.parse(body).state === 'success') fs.writeFileSync(process.env.TEST_ROOT+'/status', body)
         console.log('{}')
       } else console.log(JSON.stringify(process.argv.at(-1).includes('/pulls?') ?
@@ -263,7 +327,17 @@ test('installed hook builds only the pushed commit and posts verifiable evidence
         console.log(JSON.stringify({ ...${JSON.stringify(deployment)},meta:{proofDigest:fs.readFileSync(process.env.TEST_ROOT+'/digest','utf8')}}))
         process.exit(0)
       }
-      if (!process.argv.includes('--prebuilt') || process.argv.includes('--prod') ||
+      const archive = process.argv.includes('--archive=tgz')
+      if (process.env.MODE === 'limit' && !archive) {
+        console.error('Try using \`--archive=tgz\` to limit the amount of files you upload.')
+        process.exit(1)
+      }
+      if (process.env.MODE === 'error') {
+        fs.appendFileSync(process.env.TEST_ROOT + '/attempts', 'x')
+        process.exit(1)
+      }
+      console.error('Uploading [==] (9B/9B)')
+      if (!process.argv.includes('--prebuilt') || process.argv.includes('--prod') || archive !== (process.env.MODE === 'limit') ||
           fs.readFileSync('.vercel/output/static/index.html','utf8') !== 'committed') process.exit(1)
       fs.writeFileSync(process.env.TEST_ROOT + '/digest', process.argv.at(-1).split('=')[1])
       console.log(JSON.stringify({deployment:{id:'dpl_abc',url:'${local.url}',readyState:'READY',target:null}}))`, { mode: 0o755 })
@@ -277,6 +351,17 @@ test('installed hook builds only the pushed commit and posts verifiable evidence
     const result = proof('status')
     assert.equal(result.url, local.url)
     assert.equal(result.worker.state, 'submitted')
+    assert.equal(result.worker.missingSize, '9B')
+    assert.equal(result.worker.strategy, 'files')
+    assert.ok(result.worker.buildMs >= 0 && result.worker.uploadMs >= 0)
+    env.MODE = 'limit'
+    execFileSync(process.execPath, [cli, 'preview', 'worker', pr.head.ref, head], { cwd, env })
+    assert.equal(proof('status').worker.strategy, 'archive-fallback')
+    env.MODE = 'error'
+    execFileSync(process.execPath, [cli, 'preview', 'worker', pr.head.ref, head], { cwd, env })
+    assert.equal(proof('status').worker.reason, 'upload_failed')
+    assert.equal(readFileSync(join(root, 'attempts'), 'utf8'), 'x')
+    assert.match(JSON.parse(readFileSync(join(root, 'failure'))).description, /^deferred\./)
     proof('uninstall')
     writeFileSync(hook, 'custom hook')
     assert.equal(spawnSync(process.execPath, [cli, 'preview', 'install'], { cwd, env }).status, 1)

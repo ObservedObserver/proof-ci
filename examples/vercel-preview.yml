@@ -1,5 +1,12 @@
 name: Proof CI previews
 on:
+  status:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: PR number to reconcile or rebuild from source
+        required: true
+        type: string
   pull_request_target:
     branches: [main]
     types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
@@ -8,16 +15,25 @@ permissions:
   deployments: read
   pull-requests: write
   statuses: write
-concurrency:
-  group: proof-ci-preview-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
 jobs:
   preview:
     if: >-
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      startsWith(github.head_ref, 'preview/')
-    runs-on: ubuntu-latest
-    timeout-minutes: 36
+      (github.event_name == 'pull_request_target' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.head_ref, 'preview/')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'status' && (
+       (github.event.context == 'Proof CI / artifact' && github.event.state == 'success') ||
+       (github.event.context == 'Proof CI / preview' && startsWith(github.event.description, 'deferred.')) ||
+       (github.event.context == 'Vercel' && github.event.sender.login == 'vercel[bot]' &&
+        github.event.state != 'pending' &&
+        (startsWith(github.event.commit.commit.message, 'ci: build proof-ci-hosted/') ||
+         contains(join(github.event.branches.*.name, ','), 'proof-ci-hosted/')))))
+    concurrency:
+      group: proof-ci-previews
+      queue: max
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
     steps:
       # Only the trusted default branch. Never check out the PR or restore caches.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
