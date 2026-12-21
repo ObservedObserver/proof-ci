@@ -141,3 +141,29 @@ test('failed checks invalidate the cached receipt and changed policies cannot au
   git('commit', '-am', 'chore: change policy')
   assert.equal(fail('run'), '')
 })
+
+test('a linked worktree hook lets tests initialize their own Git repository', t => {
+  const { root, cwd, proof, git, exec } = fixture(t, true)
+  const linked = join(root, 'linked')
+  git('worktree', 'add', '-b', 'linked', linked, 'HEAD')
+  proof('install', '--base', 'main')
+  writeFileSync(join(linked, 'nested.test.js'), `
+    const { execFileSync } = require('node:child_process')
+    const { mkdtempSync, rmSync } = require('node:fs')
+    const dir = mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'proof-nested-'))
+    const git = (...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim()
+    try {
+      if (process.env.GIT_DIR || process.env.GIT_INDEX_FILE) throw Error('inherited hook repository')
+      git('init', '--quiet')
+      if (git('rev-parse', '--is-inside-work-tree') !== 'true') throw Error('missing nested repository')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  `)
+  exec('git', ['add', 'nested.test.js'], {}, linked)
+  exec('git', ['commit', '-m', 'test: exercise nested Git'], {}, linked)
+  assert.equal(git('rev-parse', '--is-bare-repository'), 'false')
+  assert.equal(git('status', '--porcelain'), '')
+  assert.match(exec('git', ['log', '-1', '--format=%B'], {}, linked), /^Proof-CI: v2/m)
+  assert.equal(exec('git', ['status', '--porcelain'], {}, cwd), '')
+})

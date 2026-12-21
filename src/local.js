@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
+import { git } from './git.js'
 import { signerId } from './receipt.js'
 
 const keyFile = resolve(process.env.PROOF_CI_KEY || join(homedir(), '.proof-ci', 'signing.pem'))
@@ -26,6 +27,9 @@ export function execute(check, command) {
   const childEnv = { ...process.env }
   const pathKey = Object.keys(childEnv).find(key => key.toUpperCase() === 'PATH') ?? 'PATH'
   childEnv[pathKey] = [dirname(process.execPath), childEnv[pathKey]].filter(Boolean).join(delimiter)
+  // Git exports the caller's private repository and index in linked worktree hooks.
+  // Let tests discover their own checkout, including any nested Git fixtures.
+  for (const name of git('rev-parse', '--local-env-vars').split(/\r?\n/)) delete childEnv[name]
   delete childEnv.PROOF_CI_KEY
   delete childEnv.NODE_TEST_CONTEXT
   childEnv.PROOF_CI_RUNNING = '1'

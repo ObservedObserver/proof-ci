@@ -6,6 +6,10 @@ Proof CI uses Node.js 22 or newer, Git and Ed25519. It needs no runtime dependen
 
 **Trust model** · An approved key holder can assert that a test passed. Only enroll people and machines you trust to do that. A signature cannot establish what actually ran on a machine controlled by the signer. Read [Security](SECURITY.md) before enabling skips.
 
+## Optional Vercel previews
+
+[Set up draft previews](docs/vercel.md) for a trusted static or Next.js project. A separate pre-push hook builds a committed snapshot in Docker. A main-branch workflow posts a Preview link and commit status, with a Vercel source build on a miss or when the PR is ready. This pilot requires GitHub and Vercel access on the developer machine. The ordinary test-receipt workflow remains independent.
+
 ## Develop Proof CI
 
 In a trusted clone of this repository with Node 22 or newer and Git, run:

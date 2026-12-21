@@ -1,0 +1,34 @@
+name: Proof CI previews
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+permissions:
+  contents: write
+  deployments: read
+  pull-requests: write
+  statuses: write
+concurrency:
+  group: proof-ci-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  preview:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'preview/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 36
+    steps:
+      # Only the trusted default branch. Never check out the PR or restore caches.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout: .github/proof-ci
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: node --input-type=module -e 'import {run} from "./.github/proof-ci/preview.mjs"; await run()'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

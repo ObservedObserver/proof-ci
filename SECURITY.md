@@ -23,3 +23,11 @@ Remove a compromised public key from every affected base policy and issue a fres
 ## References
 
 GitHub describes [untrusted checkout risks](https://docs.github.com/en/actions/reference/security/secure-use) and [required status check sources](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches). The [Node.js crypto reference](https://nodejs.org/api/crypto.html) documents the signing primitives.
+
+## Optional preview deployments
+
+[Preview setup](docs/vercel.md) delegates publication of web content and, in Next.js mode, executable server functions. An enrolled test key has no preview authority unless separately listed in the preview policy. Review both lists. A builder can lie about its inputs, tools and uploaded bytes. The coordinator authenticates the signed assertion, including the policy hash, PR, base, branch, head, deployment ID, URL, digest, builder index and time. It does not independently re-download or reproduce the artifact. Receipts expire after ten minutes. GitHub commit statuses are visible to repository readers.
+
+The build container receives no provider login or signing key mount. The trusted host uploads from a temporary directory and verifies the returned deployment with Vercel before signing. Docker, dependency installation, Vercel CLI, the local user and the repository itself must be trusted. Use dedicated hosts and limited accounts. Preview functions can access the project's Preview environment. Never use production secrets there. Do not publish a first deployment through this pilot.
+
+The main-branch coordinator has repository write access. It creates a same-tree commit on a temporary branch, which can trigger other Git integrations. Keep deployment automation scoped to the intended branches. Protect the coordinator, policy and workflow independently. Avoid relying on a green preview status for release authorization. A compromised builder warrants revoking provider access, removing its key, reviewing deployments and restoring hosted builds.
