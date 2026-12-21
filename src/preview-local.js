@@ -239,6 +239,14 @@ export function nextDigest(output) {
   return sha256(JSON.stringify(manifest))
 }
 
+// Optional Next.js generateBuildId input for apps whose public/ directory is
+// served verbatim. Always rebuild and sign the full output, including assets.
+export function nextAppId(head, builderId, policyHash) {
+  const entries = git('ls-tree', '-z', head).split('\0')
+    .filter(line => !/^040000 tree [a-f0-9]+\tpublic$/.test(line))
+  return sha256(JSON.stringify(['proof-ci.next-app.v1', builderId, policyHash, entries]))
+}
+
 function buildNext(config, root, head, cwd) {
   const input = join(root, 'input')
   const output = join(cwd, '.vercel')
@@ -267,6 +275,7 @@ function buildNext(config, root, head, cwd) {
   run('docker', ['run', '--rm', '--platform=linux/amd64', '--cap-drop=ALL', '--security-opt=no-new-privileges',
     '--pids-limit=1024', '--cpus=8', '--user', process.getuid() + ':' + process.getgid(),
     '-e', 'HOME=/tmp', '-e', 'CI=true', '-e', 'VERCEL_ENV=preview', '-e', 'VERCEL=1',
+    '-e', 'PROOF_CI_NEXT_APP_ID=' + nextAppId(head, id, config.hash),
     '-e', 'VERCEL_TELEMETRY_DISABLED=1', '-e', 'NEXT_TELEMETRY_DISABLED=1',
     '--mount', 'type=bind,src=' + input + ',dst=/input,readonly',
     '--mount', 'type=bind,src=' + output + ',dst=/output', id,

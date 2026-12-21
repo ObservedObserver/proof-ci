@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { encodeKey, environment } from '../src/policy.js'
-import { bundle, checkedDeployment, missingSize, nextDigest } from '../src/preview-local.js'
+import { bundle, checkedDeployment, missingSize, nextAppId, nextDigest } from '../src/preview-local.js'
 import { announce, attest, coordinate, handle, image, policy, policyFile, preview, verifyArtifact } from '../src/preview.js'
 
 const { privateKey, publicKey } = generateKeyPairSync('ed25519')
@@ -229,6 +229,38 @@ test('upload contains only fresh browser files and rejects links, secrets and na
   if (process.platform !== 'win32') {
     symlinkSync(join(dist, 'index.html'), join(dist, 'link'))
     assert.throws(() => bundle(dist, join(root, 'links')))
+  }
+})
+
+test('Next app identity separates public assets from code, builder and policy changes', t => {
+  const cwd = directory(t)
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+  const before = process.cwd()
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) {
+    if (process.env[name]) {
+      const value = process.env[name]
+      delete process.env[name]
+      t.after(() => { process.env[name] = value })
+    }
+  }
+  process.chdir(cwd)
+  try {
+    git('init', '-b', 'main')
+    mkdirSync('public')
+    function tree(path, value) {
+      writeFileSync(path, value)
+      git('add', '.')
+      return git('write-tree')
+    }
+    tree('package-lock.json', 'a')
+    const first = nextAppId(tree('public/file', '1'), 'linux', config.hash)
+    const second = tree('public/file', '2')
+    assert.equal(nextAppId(second, 'linux', config.hash), first)
+    assert.notEqual(nextAppId(second, 'other', config.hash), first)
+    assert.notEqual(nextAppId(second, 'linux', 'other'), first)
+    assert.notEqual(nextAppId(tree('package-lock.json', 'b'), 'linux', config.hash), first)
+  } finally {
+    process.chdir(before)
   }
 })
 
