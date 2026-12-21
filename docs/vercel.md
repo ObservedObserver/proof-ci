@@ -57,6 +57,21 @@ The worker submits the complete validated output with `vercel deploy --prebuilt`
 
 Count both short jobs and any fallback jobs. GitHub [rounds each job separately](https://docs.github.com/en/billing/reference/actions-runner-pricing). The example uses ubuntu-slim. Compare the total with the previous runner class and account for included minutes. [Vercel processing](https://vercel.com/docs/pricing) can still incur charges on prebuilt deployments.
 
+### Next.js build IDs and static assets
+
+Next.js can embed a different build ID in every HTML and React Server Component file on each build. File uploads can then exceed the size of an archive even for a one-byte edit. Measure the first upload and subsequent edits separately. The local Linux builder exposes `PROOF_CI_NEXT_APP_ID`, a hash of the builder image ID, preview policy and committed top-level tree entries excluding the `public/` directory. Projects can opt in with [generateBuildId](https://nextjs.org/docs/app/api-reference/config/next-config-js/generateBuildId) in next.config.ts.
+
+```ts
+const appId = process.env.PROOF_CI_NEXT_APP_ID
+const nextConfig = {
+  ...(process.env.VERCEL_ENV === 'preview' && appId && /^[a-f0-9]{64}$/.test(appId)
+    ? { generateBuildId: async () => appId }
+    : {}),
+}
+```
+
+Only use this when public files are independent, served verbatim and never inputs to code generation, imports, asset manifests or server logic. Keep all other build inputs reproducible. Reconsider the setting before adding mutable data, secrets or environment-dependent builds. Leave production and hosted previews on their usual IDs. The ID enables byte reuse. Authorization still depends on a fresh signed receipt for the full commit and validated output. Code or lockfile edits can invalidate most pages.
+
 ## Recovery
 
 There is no scheduled poll or automatic wakeup at expiry. If a worker disappears, the GitHub event is lost or the Vercel deployment record arrives late, use Actions → Proof CI previews → Run workflow on main with the PR number. Agents can run the following command with the actual PR number.
