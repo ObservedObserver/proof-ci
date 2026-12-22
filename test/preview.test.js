@@ -50,6 +50,30 @@ test('preview signature binds the candidate, policy, deployment and static manif
   assert.throws(() => policy(JSON.stringify({ ...data, allowProduction: true })))
 })
 
+// Changing the four unused bits of the last character leaves the decoded bytes the same.
+function alias(description) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+  const changed = description.slice(0, -1) + alphabet[alphabet.indexOf(description.at(-1)) + 1]
+  const bytes = text => Buffer.from(text.split('.').at(-1), 'base64url')
+  assert.notEqual(changed, description)
+  assert.deepEqual(bytes(changed), bytes(description))
+  return changed
+}
+
+test('preview evidence accepts only the encoding that signing produces', async () => {
+  const time = 1800000000
+  const status = attest(config, pr, local, 0, privateKey, time)
+  assert.throws(() => verifyArtifact(config, pr, { ...status, description: alias(status.description) }, time),
+    /Invalid artifact signature/)
+  assert.throws(() => verifyArtifact(config, pr, { ...status, description: status.description.replace('v1.0.', 'v1.00.') }, time),
+    /Malformed artifact receipt/)
+  const announced = announce(config, pr, 0, privateKey)
+  for (const [description, mode] of [[announced.description, 'Local'], [alias(announced.description), 'Hosted'],
+    [announced.description.replace('building.0.', 'building.00.'), 'Hosted']]) {
+    assert.equal((await coordinate(config, pr, provider(pr, [{ ...announced, description }]))).mode, mode)
+  }
+})
+
 test('rejected artifacts and deployments name the reason', () => {
   const time = 1800000000
   const status = attest(config, pr, local, 0, privateKey, time)

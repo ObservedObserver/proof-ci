@@ -38,6 +38,17 @@ function key(encoded) {
   return result
 }
 
+// Base64url decoding ignores unused trailing bits. Accept only the encoding that signing produces.
+/**
+ * @param {Buffer} bytes
+ * @param {string} encodedKey
+ * @param {string} signature
+ */
+function validSignature(bytes, encodedKey, signature) {
+  const decoded = Buffer.from(signature, 'base64url')
+  return decoded.toString('base64url') === signature && verify(null, bytes, key(encodedKey), decoded)
+}
+
 /**
  * @param {Buffer | string} bytes
  * @returns {PreviewPolicy}
@@ -91,14 +102,13 @@ export function announce(config, pr, index, privateKey, time = seconds(), kind =
  */
 function signal(config, pr, status) {
   if (status.context !== preview || status.state !== 'pending') return false
-  const match = /^(building|deferred)\.(\d+)\.(\d{10})\.([\w-]{86})$/.exec(status.description ?? '')
+  const match = /^(building|deferred)\.(0|[1-9]\d*)\.(\d{10})\.([\w-]{86})$/.exec(status.description ?? '')
   if (!match) return false
   const index = Number(match[2])
   const time = Number(match[3])
   const age = seconds() - time
-  return age >= 0 && age < (config.builder === 'nextjs' ? 720 : 240) && !!config.builders[index] && verify(null,
-    intent(config, pr, index, time, match[1]), key(config.builders[index].publicKey),
-    Buffer.from(match[4], 'base64url')) && match[1]
+  return age >= 0 && age < (config.builder === 'nextjs' ? 720 : 240) && !!config.builders[index] &&
+    validSignature(intent(config, pr, index, time, match[1]), config.builders[index].publicKey, match[4]) && match[1]
 }
 
 /**
@@ -138,7 +148,7 @@ export function attest(config, pr, deployment, index, privateKey, time = seconds
  * @param {Status} status
  */
 export function verifyArtifact(config, pr, status, now = seconds()) {
-  const match = /^v1\.(\d+)\.(\d{10})\.([\w-]{86})$/.exec(status.description ?? '')
+  const match = /^v1\.(0|[1-9]\d*)\.(\d{10})\.([\w-]{86})$/.exec(status.description ?? '')
   const link = /^(https:\/\/[a-z0-9-]+\.vercel\.app)\/#proof-ci=(dpl_[\w-]+)\.([a-f0-9]{64})$/.exec(status.target_url ?? '')
   if (status.context !== artifact || status.state !== 'success') throw new Error('Expected a successful artifact status')
   if (!match) throw new Error('Malformed artifact receipt')
@@ -149,9 +159,7 @@ export function verifyArtifact(config, pr, status, now = seconds()) {
   const bytes = message(config, pr, { id, url, digest, readyState: 'READY', target: null }, index, time)
   if (!config.builders[index]) throw new Error('Unknown artifact builder')
   if (time > now || now - time >= 600) throw new Error('Stale or future artifact receipt')
-  if (!verify(null, bytes, key(config.builders[index].publicKey), Buffer.from(match[3], 'base64url'))) {
-    throw new Error('Invalid artifact signature')
-  }
+  if (!validSignature(bytes, config.builders[index].publicKey, match[3])) throw new Error('Invalid artifact signature')
   return url
 }
 
