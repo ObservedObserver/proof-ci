@@ -22,6 +22,10 @@ export function ensureKey() {
   return signerId(readKey())
 }
 
+/**
+ * @param {string} check
+ * @param {string} command
+ */
 export function execute(check, command) {
   console.error('Running ' + check + ': ' + command)
   const childEnv = { ...process.env }

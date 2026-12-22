@@ -1,16 +1,17 @@
 import { appendFileSync, readFileSync } from 'node:fs'
 import { git, loadContext } from './git.js'
+import { checkName } from './policy.js'
 import { extract, verifyReceipt } from './receipt.js'
 import { verifyTrailer } from './trailer.js'
 
 function decide() {
   if (process.env.GITHUB_EVENT_NAME !== 'pull_request') return 'unsupported event'
-  const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'))
+  const event = JSON.parse(readFileSync(/** @type {string} */ (process.env.GITHUB_EVENT_PATH), 'utf8'))
   const pr = event.pull_request
   const repository = process.env.GITHUB_REPOSITORY
   if (!repository || pr?.base?.repo?.full_name !== repository ||
       pr?.head?.repo?.full_name !== repository) return 'external or missing repository'
-  const check = process.env.INPUT_CHECK
+  const check = checkName(process.env.INPUT_CHECK)
   process.chdir(process.env.INPUT_DIRECTORY || '.')
   const base = pr.base.sha
   const head = pr.head.sha
@@ -41,4 +42,4 @@ try {
 }
 const skip = reason === null
 console.log(skip ? 'Proof CI: verified local result' : 'Proof CI: run CI (' + reason + ')')
-appendFileSync(process.env.GITHUB_OUTPUT, 'skip=' + skip + '\n')
+appendFileSync(/** @type {string} */ (process.env.GITHUB_OUTPUT), 'skip=' + skip + '\n')

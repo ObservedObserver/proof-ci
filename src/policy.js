@@ -1,8 +1,20 @@
 import { createHash, createPublicKey } from 'node:crypto'
 
+/**
+ * @typedef {{ platform: string, arch: string, node: string }} Environment
+ * @typedef {{ command: string, maxAgeSeconds: number, publicKeys: string[], environments: Environment[],
+ *   allowTreeReceipts?: boolean }} CheckSpec
+ * @typedef {{ version: 1, repository: string, checks: Record<string, CheckSpec> }} Policy
+ */
+/** @type {(value: unknown) => value is Record<string, unknown>} */
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+/** @param {import('node:crypto').BinaryLike} bytes */
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 
+/**
+ * @param {unknown} value
+ * @param {string} expected
+ */
 function fields(value, expected) {
   const names = expected.split(' ')
   if (!object(value) || Object.keys(value).length !== names.length ||
@@ -11,6 +23,10 @@ function fields(value, expected) {
   }
 }
 
+/**
+ * @param {unknown} name
+ * @returns {string}
+ */
 export function checkName(name) {
   if (typeof name !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name)) {
     throw new Error('Invalid check name')
@@ -18,6 +34,7 @@ export function checkName(name) {
   return name
 }
 
+/** @param {unknown} encoded */
 export function publicKey(encoded) {
   if (typeof encoded !== 'string' || !/^[A-Za-z0-9_-]{59}$/.test(encoded)) {
     throw new Error('Invalid public key')
@@ -29,10 +46,15 @@ export function publicKey(encoded) {
   return key
 }
 
+/** @param {import('node:crypto').KeyObject} key */
 export function encodeKey(key) {
   return key.export({ format: 'der', type: 'spki' }).toString('base64url')
 }
 
+/**
+ * @param {Buffer} bytes
+ * @returns {Policy}
+ */
 export function parsePolicy(bytes) {
   if (bytes.length > 65536) throw new Error('Policy exceeds 64 KiB')
   const policy = JSON.parse(bytes.toString('utf8'))
@@ -67,10 +89,15 @@ export function parsePolicy(bytes) {
   return policy
 }
 
+/** @returns {Environment} */
 export function environment() {
   return { platform: process.platform, arch: process.arch, node: process.versions.node }
 }
 
+/**
+ * @param {CheckSpec} spec
+ * @param {Environment} actual
+ */
 export function assertEnvironment(spec, actual) {
   fields(actual, 'platform arch node')
   if (!spec.environments.some(env => env.platform === actual.platform &&

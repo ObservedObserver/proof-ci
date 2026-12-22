@@ -20,6 +20,11 @@
   ],
   "scripts": {
     "setup": "node scripts/setup.js",
-    "test": "node --test"
+    "test": "node --test",
+    "typecheck": "tsc"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "5.9.3"
   }
 }
