@@ -8,6 +8,11 @@ import { environment, sha256 } from './policy.js'
 import { signerId } from './receipt.js'
 import { assertEligible, signTrailer, verifyTrailer } from './trailer.js'
 
+/**
+ * @typedef {import('./policy.js').Environment} Environment
+ * @typedef {import('./git.js').TreeContext} TreeContext
+ * @typedef {{ ref: string, names: string[], policyHash: string, manual: boolean, hookHash: string | null }} Settings
+ */
 function paths() {
   const common = resolve(git('rev-parse', '--git-common-dir'))
   return {
@@ -16,6 +21,7 @@ function paths() {
   }
 }
 
+/** @param {string} path */
 function shellPath(path) {
   const value = process.platform === 'win32' ? path.replaceAll('\\', '/') : path
   return "'" + value.replaceAll("'", "'\\''") + "'"
@@ -37,12 +43,18 @@ exec "$node" "$cli" hook "$1"
 `
 }
 
+/** @returns {Settings} */
 export function settings() {
   const { config } = paths()
   if (!existsSync(config)) throw new Error('Run proof-ci install in this repository first')
   return JSON.parse(readFileSync(config, 'utf8'))
 }
 
+/**
+ * @param {string} base
+ * @param {string[]} checks
+ * @param {boolean} manual
+ */
 export function install(base, checks, manual) {
   const { config, hook } = paths()
   const ref = git('rev-parse', '--symbolic-full-name', '--verify', '--end-of-options', base)
@@ -56,7 +68,7 @@ export function install(base, checks, manual) {
   for (const { inputs, spec } of contexts) {
     try {
       assertEligible(spec, env, signer)
-    } catch (error) {
+    } catch (/** @type {any} */ error) {
       const request = { check: inputs.check, publicKey: signer, environment: env }
       throw new Error(error.message + '. Request review of .proof-ci.json on ' + ref +
         ' and rerun installation after the update.\n' + JSON.stringify(request, null, 2))
@@ -97,6 +109,7 @@ export function uninstall() {
   if (manual) console.log('Remove the proof-ci hook invocation from your hook manager')
 }
 
+/** @param {string} ref */
 function snapshot(ref) {
   const base = commit(ref)
   const head = commit('HEAD')
@@ -109,6 +122,7 @@ function snapshot(ref) {
   return { base, head, tree }
 }
 
+/** @param {Settings} config */
 function plan(config) {
   const { ref, names, policyHash } = config
   const state = snapshot(ref)
@@ -123,6 +137,12 @@ function plan(config) {
   return { state, key, env, signer, contexts }
 }
 
+/**
+ * @param {string} path
+ * @param {TreeContext} context
+ * @param {string} signer
+ * @param {Environment} env
+ */
 function cached(path, context, signer, env) {
   try {
     const line = readFileSync(path, 'utf8').trim()
@@ -134,6 +154,10 @@ function cached(path, context, signer, env) {
   }
 }
 
+/**
+ * @param {Settings} config
+ * @param {ReturnType<typeof plan>} pending
+ */
 function runPlan(config, { state, key, env, signer, contexts }) {
   const cache = join(git('rev-parse', '--absolute-git-dir'), 'proof-ci', 'trees')
   mkdirSync(cache, { recursive: true })
@@ -178,13 +202,14 @@ export function status() {
       const context = loadContext(base, head, name)
       const { time } = verifyTrailer(text, context)
       return { name, valid: true, expiresAt: time + context.spec.maxAgeSeconds }
-    } catch (error) {
+    } catch (/** @type {any} */ error) {
       return { name, valid: false, reason: error.message }
     }
   })
   return { base, head, checks }
 }
 
+/** @param {string} filename */
 export function hook(filename) {
   if (process.env.PROOF_CI_RUNNING) throw new Error('Recursive commit during a Proof CI test')
   if (existsSync(git('rev-parse', '--git-path', 'MERGE_HEAD'))) return
@@ -197,7 +222,7 @@ export function hook(filename) {
   let pending
   try {
     pending = plan(config)
-  } catch (error) {
+  } catch (/** @type {any} */ error) {
     console.error('Proof CI: deferring to CI. ' + error.message)
     if (original !== message) writeFileSync(filename, message)
     return

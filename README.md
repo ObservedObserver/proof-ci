@@ -18,9 +18,9 @@ In a trusted clone of this repository with Node 22 or newer and Git, run:
 npm run setup
 ```
 
-No global installation or dependency install is required. This installs a commit hook from the locally fetched `origin/main` under the Git directory. A new developer gets a public enrollment request if the base policy does not recognize the key or environment. Request review, fetch the updated base and rerun setup. Never share the private key. Contributors without an enrolled device can use `npm test` and ordinary CI.
+No global installation or dependency install is required to run the tests or the hook. The optional `npm run typecheck` needs `npm ci` first. This installs a commit hook from the locally fetched `origin/main` under the Git directory. A new developer gets a public enrollment request if the base policy does not recognize the key or environment. Request review, fetch the updated base and rerun setup. Never share the private key. Contributors without an enrolled device can use `npm test` and ordinary CI.
 
-For same-repository PRs into `main`, [our workflow](.github/workflows/test.yml) verifies the receipt before allocating the test matrix. A valid result replaces the PR matrix. Forks, missing or invalid evidence and protected changes run all six jobs. Every push to `main` independently tests Linux, Windows and macOS Intel on Node 22 and 24. A local pass does not certify each platform.
+For same-repository PRs into `main`, [our workflow](.github/workflows/test.yml) verifies the receipt before allocating the test matrix. A valid result replaces the PR matrix. A separate job always runs the type check. Forks, missing or invalid evidence and protected changes run all six jobs. Every push to `main` independently tests Linux, Windows and macOS Intel on Node 22 and 24. A local pass does not certify each platform.
 
 ## Add Proof CI to another project
 

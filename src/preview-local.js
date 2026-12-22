@@ -10,20 +10,54 @@ import { ensureKey, readKey } from './local.js'
 import { environment, sha256 } from './policy.js'
 import { announce, attest, eligible, image, nextImage, policy, policyFile, preview } from './preview.js'
 
+/**
+ * @typedef {import('./preview.js').PreviewPolicy} PreviewPolicy
+ * @typedef {import('./preview.js').PullRequest} PullRequest
+ * @typedef {import('./preview.js').Status} Status
+ * @typedef {import('./preview.js').Deployment} Deployment
+ * @typedef {import('./preview.js').Builder} Builder
+ * @typedef {{ buildMs?: number, uploadMs?: number, strategy?: string, missingSize?: string | null }} Metrics
+ * @typedef {(state: string, reason?: string) => void} Report
+ */
 const cli = fileURLToPath(new URL('../bin/proof-ci.js', import.meta.url))
 const workflow = '.github/workflows/proof-ci-preview.yml'
 const runtime = '.github/proof-ci/preview.mjs'
+/** @param {string} path */
 const entry = path => lstatSync(path, { throwIfNoEntry: false })
+/** @param {unknown} value */
 const json = value => JSON.stringify(value, null, 2) + '\n'
+/** @param {string} path */
+const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
+/** @returns {Builder} */
 const builder = () => ({ publicKey: ensureKey(), ...environment() })
 
+/**
+ * @param {Builder | undefined} approved
+ * @param {Builder} candidate
+ */
+function sameBuilder(approved, candidate) {
+  return approved?.publicKey === candidate.publicKey && approved.platform === candidate.platform &&
+    approved.arch === candidate.arch && approved.node === candidate.node
+}
+
+// Docker must write output as the invoking user. Installation already rejects Windows.
+function user() {
+  if (!process.getuid || !process.getgid) throw new Error('Local previews require a POSIX builder')
+  return process.getuid() + ':' + process.getgid()
+}
+
+/**
+ * @param {string} repository
+ * @param {string} prefix
+ */
 function setup(repository, prefix, type = 'static') {
-  const { projectId, orgId: teamId, projectName } = JSON.parse(readFileSync('.vercel/project.json'))
+  const { projectId, orgId: teamId, projectName } = readJson('.vercel/project.json')
   const bytes = json({ version: 1, repository, prefix, projectId, teamId, projectName,
     builder: type, image: type === 'nextjs' ? nextImage : image, builders: [builder()] })
   policy(bytes)
   for (const path of ['.github', dirname(workflow), dirname(runtime)]) {
-    if (entry(path) && !entry(path).isDirectory()) throw new Error('Unsafe directory ' + path)
+    const existing = entry(path)
+    if (existing && !existing.isDirectory()) throw new Error('Unsafe directory ' + path)
   }
   for (const path of [policyFile, workflow, runtime]) {
     if (entry(path)) throw new Error('Already exists ' + path)
@@ -44,11 +78,12 @@ function basePolicy() {
   return { config: policy(bytes), base }
 }
 
+/** @param {PreviewPolicy} config */
 function enable(config) {
   const path = 'vercel.json'
   const file = entry(path)
   if (entry('vercel.ts') || (file && (!file.isFile() || file.nlink !== 1))) throw new Error('Review Vercel config manually')
-  const data = file ? JSON.parse(readFileSync(path)) : {}
+  const data = file ? readJson(path) : {}
   if (!data || Array.isArray(data) || typeof data !== 'object' ||
       (Object.hasOwn(data, 'git') && (!data.git || typeof data.git !== 'object' || Array.isArray(data.git))) ||
       data.git?.deploymentEnabled !== undefined || data.github?.enabled !== undefined) {
@@ -64,16 +99,18 @@ function paths() {
   return { hook: join(common, 'hooks', 'pre-push'), settings: join(common, 'proof-ci', 'preview.json') }
 }
 
+/** @param {PreviewPolicy} config */
 function install(config) {
   const { hook, settings } = paths()
   const candidate = builder()
-  const index = config.builders.findIndex(b => Object.keys(candidate).every(k => b[k] === candidate[k]))
+  const index = config.builders.findIndex(b => sameBuilder(b, candidate))
   if (index < 0) throw new Error('Request preview builder review and reinstall: ' + JSON.stringify(candidate))
   if (process.platform === 'win32') throw new Error('Local previews require a POSIX builder')
   if (resolve(git('rev-parse', '--git-path', 'hooks/pre-push')) !== hook ||
       entry(dirname(hook))?.isSymbolicLink() || entry(hook) || entry(settings)) {
     throw new Error('Existing or custom pre-push hook left untouched. Uninstall before reinstalling.')
   }
+  /** @param {string} value */
   const quote = value => "'" + value.replaceAll("'", "'\\''") + "'"
   const script = '#!/bin/sh\n# Managed by Proof CI Preview\n' +
     quote(process.execPath) + ' ' + quote(cli) + ' preview push "$@" || exit 0\n'
@@ -86,7 +123,7 @@ function install(config) {
 
 function uninstall() {
   const { hook, settings } = paths()
-  if (!entry(hook)?.isFile() || sha256(readFileSync(hook)) !== JSON.parse(readFileSync(settings)).hookHash) {
+  if (!entry(hook)?.isFile() || sha256(readFileSync(hook)) !== readJson(settings).hookHash) {
     throw new Error('Refusing to remove modified pre-push hook')
   }
   unlinkSync(hook)
@@ -94,6 +131,11 @@ function uninstall() {
   return { removed: true }
 }
 
+/**
+ * @param {PreviewPolicy} config
+ * @param {string} remote
+ * @param {string} url
+ */
 function push(config, remote, url) {
   if (remote !== 'origin' || !['https://github.com/', 'git@github.com:', 'ssh://git@github.com/']
     .some(prefix => [config.repository, config.repository + '.git'].includes(url.slice(prefix.length)) &&
@@ -108,38 +150,56 @@ function push(config, remote, url) {
   }
 }
 
+/**
+ * @param {string} bin
+ * @param {string[]} args
+ * @param {{ cwd?: string, env?: NodeJS.ProcessEnv, input?: string, timeout?: number, stdio?: 'ignore' }} options
+ */
 function run(bin, args, options = {}) {
   return execFileSync(bin, args, {
     stdio: ['pipe', 'pipe', 'pipe'], encoding: 'utf8', timeout: 15000, ...options
   })?.trim()
 }
 
+/**
+ * @param {PreviewPolicy} config
+ * @param {string} path
+ * @param {unknown} [body]
+ */
 function github(config, path, body) {
   const args = ['api', '--hostname', 'github.com', 'repos/' + config.repository + path]
   if (body) args.push('--input', '-')
   return JSON.parse(run('gh', args, { input: JSON.stringify(body) }))
 }
 
+/**
+ * @param {PreviewPolicy} config
+ * @param {string} branch
+ * @param {string} head
+ * @returns {PullRequest | undefined}
+ */
 function findPR(config, branch, head) {
   const filter = encodeURIComponent(config.repository.split('/')[0] + ':' + branch)
   return github(config, '/pulls?state=open&base=main&head=' + filter)
-    .find(pr => eligible(config, pr) && pr.head.ref === branch && pr.head.sha === head)
+    .find((/** @type {PullRequest} */ pr) => eligible(config, pr) && pr.head.ref === branch && pr.head.sha === head)
 }
 
+/** @param {PreviewPolicy} config */
 function result(config) {
   const head = commit('HEAD')
   const branch = git('branch', '--show-current')
   const path = progressPath(branch, head)
-  const local = entry(path) ? JSON.parse(readFileSync(path)) : null
+  const local = entry(path) ? readJson(path) : null
   const worker = local?.head === head ? local : null
   const pr = branch.startsWith(config.prefix) && findPR(config, branch, head)
   if (!pr) return { head, worker, state: 'no_matching_pr' }
   const context = preview
+  /** @type {Status[]} */
   const statuses = github(config, '/commits/' + head + '/statuses?per_page=100')
   const status = statuses.find(item => item.context === context && item.creator?.login === 'github-actions[bot]')
   const description = status?.description?.replace(' #' + pr.number + ' ' + pr.base.sha, '')
-  if (status?.state === 'success' && (!/^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(status.target_url) ||
-      !['Local preview', 'Hosted preview'].includes(description) ||
+  if (status?.state === 'success' && (!/^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(status.target_url ?? '') ||
+      !['Local preview', 'Hosted preview'].includes(description ?? '') ||
       (!pr.draft && description !== 'Hosted preview'))) return { head, worker, state: 'waiting' }
   return { head, worker, pr: pr.number, context, state: status?.state ?? 'waiting',
     mode: description === 'Local preview' ? 'local' : description === 'Hosted preview' ? 'hosted' : null,
@@ -147,10 +207,19 @@ function result(config) {
 }
 
 // Only accept regular browser assets. Construct the Build Output API tree ourselves.
+/**
+ * @param {string} source
+ * @param {string} destination
+ */
 export function bundle(source, destination) {
   const output = join(destination, '.vercel', 'output')
+  /** @type {[file: string, hash: string][]} */
   const manifest = []
   let size = 0
+  /**
+   * @param {string} dir
+   * @param {string} relative
+   */
   function visit(dir, relative) {
     if (!lstatSync(dir).isDirectory()) throw new Error('Expected static directory')
     for (const name of readdirSync(dir).sort()) {
@@ -181,6 +250,10 @@ export function bundle(source, destination) {
   return sha256(JSON.stringify(manifest))
 }
 
+/**
+ * @param {string} root
+ * @param {string} head
+ */
 function build(root, head) {
   const archive = join(root, 'source.tar')
   const cwd = join(root, 'app')
@@ -192,7 +265,7 @@ function build(root, head) {
   // No home directory, Git data, host dependencies or provider credentials in the container.
   run('docker', ['run', '--rm', '--platform=linux/amd64', '--read-only', '--cap-drop=ALL',
     '--security-opt=no-new-privileges', '--pids-limit=512', '--tmpfs=/tmp',
-    '--user', process.getuid() + ':' + process.getgid(), '-e', 'HOME=/tmp', '-e', 'CI=true',
+    '--user', user(), '-e', 'HOME=/tmp', '-e', 'CI=true',
     '--mount', 'type=bind,src=' + cwd + ',dst=/app', '-w', '/app', image,
     'timeout', '-k', '5', '120', 'sh', '-ec', 'npm ci --no-audit --no-fund && npm run build'],
   { timeout: 150000, stdio: 'ignore' })
@@ -201,11 +274,14 @@ function build(root, head) {
 
 // A standalone Next build contains aliases between functions and shared traces.
 // Resolve every link inside the sealed output before the host CLI reads any file.
+/** @param {string} output */
 export function nextDigest(output) {
   if (!lstatSync(output).isDirectory()) throw new Error('Invalid build output')
   const root = realpathSync(output)
+  /** @type {(string | number)[][]} */
   const manifest = []
   let bytes = 0
+  /** @param {string} relative */
   function visit(relative) {
     const path = join(root, relative)
     const stat = lstatSync(path)
@@ -230,8 +306,8 @@ export function nextDigest(output) {
     manifest.push([relative, stat.mode & 0o777, sha256(readFileSync(path))])
   }
   visit('')
-  const build = JSON.parse(readFileSync(join(root, 'builds.json')))
-  const config = JSON.parse(readFileSync(join(root, 'config.json')))
+  const build = readJson(join(root, 'builds.json'))
+  const config = readJson(join(root, 'config.json'))
   if (build.target !== 'preview' || build.cliVersion !== '52.0.0' ||
       config.version !== 3 || build.builds?.[0]?.use !== '@vercel/next' || config.crons?.length) {
     throw new Error('Expected a Next.js preview')
@@ -241,12 +317,23 @@ export function nextDigest(output) {
 
 // Optional Next.js generateBuildId input for apps whose public/ directory is
 // served verbatim. Always rebuild and sign the full output, including assets.
+/**
+ * @param {string} head
+ * @param {string} builderId
+ * @param {string} policyHash
+ */
 export function nextAppId(head, builderId, policyHash) {
   const entries = git('ls-tree', '-z', head).split('\0')
     .filter(line => !/^040000 tree [a-f0-9]+\tpublic$/.test(line))
   return sha256(JSON.stringify(['proof-ci.next-app.v1', builderId, policyHash, entries]))
 }
 
+/**
+ * @param {PreviewPolicy} config
+ * @param {string} root
+ * @param {string} head
+ * @param {string} cwd
+ */
 function buildNext(config, root, head, cwd) {
   const input = join(root, 'input')
   const output = join(cwd, '.vercel')
@@ -273,7 +360,7 @@ function buildNext(config, root, head, cwd) {
     'cp -a .vercel/output /output/'
   ].join(' && ')
   run('docker', ['run', '--rm', '--platform=linux/amd64', '--cap-drop=ALL', '--security-opt=no-new-privileges',
-    '--pids-limit=1024', '--cpus=8', '--user', process.getuid() + ':' + process.getgid(),
+    '--pids-limit=1024', '--cpus=8', '--user', user(),
     '-e', 'HOME=/tmp', '-e', 'CI=true', '-e', 'VERCEL_ENV=preview', '-e', 'VERCEL=1',
     '-e', 'PROOF_CI_NEXT_APP_ID=' + nextAppId(head, id, config.hash),
     '-e', 'VERCEL_TELEMETRY_DISABLED=1', '-e', 'NEXT_TELEMETRY_DISABLED=1',
@@ -286,16 +373,25 @@ function buildNext(config, root, head, cwd) {
 
 // The CLI reports the sum of missing file sizes, rounded for humans.
 // Do not persist provider output, which may contain credentials or build logs.
+/** @param {string} stderr */
 export function missingSize(stderr) {
   const progress = /Uploading [^\r\n]*?\([\d.]+[KMGT]?B\/([\d.]+[KMGT]?B)\)/i
   return progress.exec(stderr)?.[1] ?? null
 }
 
+/**
+ * @param {PreviewPolicy} config
+ * @param {string} cwd
+ * @param {string} digest
+ * @param {Metrics} metrics
+ */
 function upload(config, cwd, digest, metrics) {
   const { projectId, teamId: orgId, projectName } = config
   writeFileSync(join(cwd, '.vercel', 'project.json'), json({ projectId, orgId, projectName }), { flag: 'wx' })
+  /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env, VERCEL_ORG_ID: orgId, VERCEL_PROJECT_ID: projectId }
   for (const name of Object.keys(env)) if (name.startsWith('GIT_')) delete env[name]
+  /** @param {boolean} archive */
   const deploy = archive => spawnSync('vercel', ['deploy', '--prebuilt', '--yes', '--format', 'json',
     ...(archive ? ['--archive=tgz'] : []), '--meta', 'proofDigest=' + digest],
   { cwd, env, encoding: 'utf8', timeout: 420000, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -316,6 +412,13 @@ function upload(config, cwd, digest, metrics) {
   return checkedDeployment(config, deployment, remote, digest)
 }
 
+/**
+ * @param {PreviewPolicy} config
+ * @param {Omit<Deployment, 'digest'>} deployment
+ * @param {any} remote
+ * @param {string} digest
+ * @returns {Deployment}
+ */
 export function checkedDeployment(config, deployment, remote, digest) {
   if (remote.id !== deployment.id || remote.team?.id !== config.teamId ||
       remote.projectId !== config.projectId || remote.meta?.proofDigest !== digest ||
@@ -324,14 +427,26 @@ export function checkedDeployment(config, deployment, remote, digest) {
   return { ...deployment, digest }
 }
 
+/**
+ * @param {string} branch
+ * @param {string} head
+ */
 function progressPath(branch, head) {
   return join(dirname(paths().settings), 'preview-' + sha256(branch + ':' + head) + '.json')
 }
 
+/**
+ * @param {PreviewPolicy} config
+ * @param {string} base
+ * @param {string} branch
+ * @param {string} head
+ */
 async function worker(config, base, branch, head) {
   if (!branch?.startsWith(config.prefix) || !/^[a-f0-9]{40}$/.test(head)) return
   const path = progressPath(branch, head)
+  /** @type {Metrics} */
   const metrics = {}
+  /** @type {Report} */
   function report(state, reason) {
     const pending = path + '.' + process.pid
     writeFileSync(pending, json({ head, state, reason, ...metrics, updatedAt: Date.now() }))
@@ -340,15 +455,16 @@ async function worker(config, base, branch, head) {
   let stage = 'eligibility'
   report('checking')
   try {
-    const settings = JSON.parse(readFileSync(paths().settings))
+    const settings = readJson(paths().settings)
     const candidate = builder()
     if (settings.hash !== config.hash ||
-        !Object.keys(candidate).every(k => config.builders[settings.index]?.[k] === candidate[k])) {
+        !sameBuilder(config.builders[settings.index], candidate)) {
       return report('deferred', 'reinstall')
     }
     if (git('merge-base', base, head) !== base) return report('deferred', 'outdated_base')
     if (git('diff', '--name-only', '--no-ext-diff', base, head, '--', policyFile, '.github',
       '.proof-ci.json', 'vercel.json', 'vercel.ts')) return report('deferred', 'protected_change')
+    /** @param {string} step */
     const progress = step => {
       stage = step
       report(step)
@@ -359,6 +475,16 @@ async function worker(config, base, branch, head) {
   }
 }
 
+/**
+ * @param {PreviewPolicy} config
+ * @param {string} base
+ * @param {string} branch
+ * @param {string} head
+ * @param {number} index
+ * @param {(step: string) => void} progress
+ * @param {Report} report
+ * @param {Metrics} metrics
+ */
 async function publish(config, base, branch, head, index, progress, report, metrics) {
   progress('waiting_for_pr')
   // Git has no post-push hook. Wait for GitHub to observe this exact revision.
@@ -372,8 +498,9 @@ async function publish(config, base, branch, head, index, progress, report, metr
   const current = () => {
     const live = findPR(config, branch, head)
     if (!live?.draft || live.number !== pr.number || live.base.sha !== base) return false
-    const decision = github(config, '/commits/' + head + '/statuses?per_page=100')
-      .find(s => s.context === preview && s.creator?.login === 'github-actions[bot]' &&
+    /** @type {Status[]} */
+    const statuses = github(config, '/commits/' + head + '/statuses?per_page=100')
+    const decision = statuses.find(s => s.context === preview && s.creator?.login === 'github-actions[bot]' &&
         s.description?.includes('#' + pr.number + ' '))
     return !decision || decision.description === 'Waiting #' + pr.number + ' ' + base
   }
@@ -411,6 +538,11 @@ async function publish(config, base, branch, head, index, progress, report, metr
   }
 }
 
+/**
+ * @param {string[]} args
+ * @param {{ prefix?: string, builder?: string }} values
+ * @param {() => string} origin
+ */
 export async function previewCommand(args, values, origin) {
   const [command, ...rest] = args
   if (command === 'uninstall') return uninstall()
@@ -419,8 +551,8 @@ export async function previewCommand(args, values, origin) {
   if (origin() !== config.repository) throw new Error('Preview repository mismatch')
   if (command === 'install') return install(config)
   if (command === 'enable') return enable(config)
-  if (command === 'push') return push(config, ...rest)
-  if (command === 'worker') return worker(config, base, ...rest)
+  if (command === 'push') return push(config, rest[0], rest[1])
+  if (command === 'worker') return worker(config, base, rest[0], rest[1])
   if (command === 'status') return result(config)
   throw new Error('Unknown preview command')
 }

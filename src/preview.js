@@ -3,6 +3,20 @@
 import { createHash, createPublicKey, randomUUID, sign, verify } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
+/**
+ * @typedef {import('node:crypto').KeyObject} KeyObject
+ * @typedef {{ publicKey: string, platform: string, arch: string, node: string }} Builder
+ * @typedef {{ version: 1, repository: string, prefix: string, projectId: string, teamId: string, projectName: string,
+ *   builder: 'static' | 'nextjs', image: string, builders: Builder[], hash: string }} PreviewPolicy
+ * @typedef {{ ref: string, sha: string, repo: { full_name: string } }} Revision
+ * @typedef {{ number: number, state: string, draft: boolean, base: Revision,
+ *   head: Omit<Revision, 'repo'> & { repo: Revision['repo'] | null } }} PullRequest
+ * @typedef {{ context: string, state: string, description: string | null, target_url: string | null,
+ *   created_at: string, creator: { login: string } | null }} Status
+ * @typedef {{ id: string, url: string, readyState: string, target: string | null, digest: string }} Deployment
+ * @typedef {(path: string, body?: unknown, method?: string) => Promise<any>} GitHub
+ * @typedef {() => Promise<boolean>} Current
+ */
 export const artifact = 'Proof CI / artifact'
 export const preview = 'Proof CI / preview'
 export const image = 'node@sha256:3f85f6ebae3420802287ac84c5d8f12390b5b594d1348c23940151ea59a2e3e6'
@@ -13,6 +27,7 @@ const sha = /^[0-9a-f]{40}$/
 const urlPattern = /^https:\/\/[a-z0-9-]+\.vercel\.app$/
 const seconds = () => Math.floor(Date.now() / 1000)
 
+/** @param {string} encoded */
 function key(encoded) {
   const der = Buffer.from(encoded, 'base64url')
   const result = createPublicKey({ key: der, format: 'der', type: 'spki' })
@@ -23,8 +38,12 @@ function key(encoded) {
   return result
 }
 
+/**
+ * @param {Buffer | string} bytes
+ * @returns {PreviewPolicy}
+ */
 export function policy(bytes) {
-  const data = JSON.parse(bytes)
+  const data = JSON.parse(bytes.toString())
   const { version, repository, prefix, projectId, teamId, projectName, builders } = data
   if (version !== 1 || Object.keys(data).length !== 9 ||
       data.prefix === 'proof-ci-hosted/' || !['static', 'nextjs'].includes(data.builder) || data.image !== (data.builder === 'static' ? image : nextImage) ||
@@ -41,20 +60,38 @@ export function policy(bytes) {
   return { ...data, hash: createHash('sha256').update(bytes).digest('hex') }
 }
 
+/**
+ * @param {PreviewPolicy} config
+ * @param {PullRequest} pr
+ * @param {number} index
+ * @param {number} time
+ * @param {string} kind
+ */
 function intent(config, pr, index, time, kind) {
   return Buffer.from(JSON.stringify(['proof-ci.' + kind + '.v1', config.hash, pr.number,
     pr.base.sha, pr.head.ref, pr.head.sha, index, time]))
 }
 
+/**
+ * @param {PreviewPolicy} config
+ * @param {PullRequest} pr
+ * @param {number} index
+ * @param {KeyObject} privateKey
+ */
 export function announce(config, pr, index, privateKey, time = seconds(), kind = 'building') {
   const signature = sign(null, intent(config, pr, index, time, kind), privateKey)
   return { context: preview, state: 'pending',
     description: [kind, index, time, signature.toString('base64url')].join('.') }
 }
 
+/**
+ * @param {PreviewPolicy} config
+ * @param {PullRequest} pr
+ * @param {Status} status
+ */
 function signal(config, pr, status) {
   if (status.context !== preview || status.state !== 'pending') return false
-  const match = /^(building|deferred)\.(\d+)\.(\d{10})\.([\w-]{86})$/.exec(status.description)
+  const match = /^(building|deferred)\.(\d+)\.(\d{10})\.([\w-]{86})$/.exec(status.description ?? '')
   if (!match) return false
   const index = Number(match[2])
   const time = Number(match[3])
@@ -64,16 +101,30 @@ function signal(config, pr, status) {
     Buffer.from(match[4], 'base64url')) && match[1]
 }
 
+/**
+ * @param {PreviewPolicy} config
+ * @param {PullRequest} pr
+ * @param {Deployment} deployment
+ * @param {number} index
+ * @param {number} time
+ */
 function message(config, pr, deployment, index, time) {
   const { id, url, readyState, target, digest } = deployment
   if (!/^dpl_[\w-]+$/.test(id) || !urlPattern.test(url) || readyState !== 'READY' ||
-      ![null, 'preview'].includes(target) || !/^[a-f0-9]{64}$/.test(digest)) {
+      (target !== null && target !== 'preview') || !/^[a-f0-9]{64}$/.test(digest)) {
     throw new Error('Invalid preview deployment')
   }
   return Buffer.from(JSON.stringify(['proof-ci.preview.v1', config.hash, pr.number,
     pr.base.sha, pr.head.ref, pr.head.sha, 'preview', id, url, digest, index, time]))
 }
 
+/**
+ * @param {PreviewPolicy} config
+ * @param {PullRequest} pr
+ * @param {Deployment} deployment
+ * @param {number} index
+ * @param {KeyObject} privateKey
+ */
 export function attest(config, pr, deployment, index, privateKey, time = seconds()) {
   const signature = sign(null, message(config, pr, deployment, index, time), privateKey)
   return { context: artifact, state: 'success',
@@ -81,9 +132,14 @@ export function attest(config, pr, deployment, index, privateKey, time = seconds
     description: ['v1', index, time, signature.toString('base64url')].join('.') }
 }
 
+/**
+ * @param {PreviewPolicy} config
+ * @param {PullRequest} pr
+ * @param {Status} status
+ */
 export function verifyArtifact(config, pr, status, now = seconds()) {
-  const match = /^v1\.(\d+)\.(\d{10})\.([\w-]{86})$/.exec(status.description)
-  const link = /^(https:\/\/[a-z0-9-]+\.vercel\.app)\/#proof-ci=(dpl_[\w-]+)\.([a-f0-9]{64})$/.exec(status.target_url)
+  const match = /^v1\.(\d+)\.(\d{10})\.([\w-]{86})$/.exec(status.description ?? '')
+  const link = /^(https:\/\/[a-z0-9-]+\.vercel\.app)\/#proof-ci=(dpl_[\w-]+)\.([a-f0-9]{64})$/.exec(status.target_url ?? '')
   if (!match || !link || status.context !== artifact || status.state !== 'success') {
     throw new Error('Unexpected deployment')
   }
@@ -98,13 +154,23 @@ export function verifyArtifact(config, pr, status, now = seconds()) {
   return url
 }
 
+/**
+ * @param {PreviewPolicy} config
+ * @param {PullRequest | undefined} pr
+ * @returns {pr is PullRequest}
+ */
 export function eligible(config, pr) {
-  return pr?.state === 'open' && Number.isSafeInteger(pr.number) &&
+  return !!pr && pr.state === 'open' && Number.isSafeInteger(pr.number) &&
     pr.base.repo.full_name === config.repository && pr.head.repo?.full_name === config.repository &&
     pr.base.ref === 'main' && pr.head.ref.startsWith(config.prefix) &&
     sha.test(pr.base.sha) && sha.test(pr.head.sha) && typeof pr.draft === 'boolean'
 }
 
+/**
+ * @param {string} url
+ * @param {string | undefined} token
+ * @param {unknown} body
+ */
 async function request(url, token, body, method = body ? 'POST' : 'GET') {
   if (!token) throw new Error('Missing API token')
   const response = await fetch(url, {
@@ -116,8 +182,15 @@ async function request(url, token, body, method = body ? 'POST' : 'GET') {
   if (response.status !== 204) return response.json()
 }
 
+/**
+ * @param {GitHub} github
+ * @param {PullRequest} pr
+ * @param {string} text
+ * @param {Current} current
+ */
 async function comment(github, pr, text, current) {
   const path = '/issues/' + pr.number + '/comments'
+  /** @type {{ id: number, body: string, user: { login: string } }[]} */
   const comments = await github(path + '?per_page=100')
   const previous = comments.find(c => c.user.login === 'github-actions[bot]' && c.body.startsWith(marker))
   if (!await current()) return
@@ -126,13 +199,21 @@ async function comment(github, pr, text, current) {
   else await github(path, { body })
 }
 
+/** @param {Status} s */
 const bot = s => s.creator?.login === 'github-actions[bot]' && s.context === preview
+/** @param {string} head */
 const statuses = head => '/commits/' + head + '/statuses?per_page=100'
 const candidateMessage = /^ci: build (proof-ci-hosted\/(\d+)-[0-9a-f-]{36}) from ([a-f0-9]{40})$/
 const pending = /^Source #(\d+) (draft|ready) ([a-f0-9]{40}) ([a-f0-9]{40})$/
 
 // A fresh same-tree commit prevents Git integration deduplication. Record the
 // candidate before creating the ref so even an immediate callback can resume.
+/**
+ * @param {PullRequest} pr
+ * @param {GitHub} github
+ * @param {Current} current
+ * @param {(state: string, description: string, url?: string) => Promise<unknown>} publish
+ */
 async function startSource(pr, github, current, publish) {
   const head = await github('/git/commits/' + pr.head.sha)
   if (head.sha !== pr.head.sha || !sha.test(head.tree.sha)) throw new Error('Wrong PR commit')
@@ -150,6 +231,14 @@ async function startSource(pr, github, current, publish) {
   return { state: 'pending', mode: 'Hosted', candidate: candidate.sha }
 }
 
+/**
+ * @param {PreviewPolicy} config
+ * @param {GitHub} github
+ * @param {string} candidate
+ * @param {string} created
+ * @param {PullRequest} pr
+ * @returns {Promise<string | undefined>}
+ */
 async function sourceResult(config, github, candidate, created, pr) {
   const commit = await github('/git/commits/' + candidate)
   const head = await github('/git/commits/' + pr.head.sha)
@@ -167,24 +256,37 @@ async function sourceResult(config, github, candidate, created, pr) {
     const url = status.environment_url
     if (urlPattern.test(url) && url.startsWith('https://' + config.projectName + '-')) return url
   }
+  /** @type {Status[]} */
   const reports = await github(statuses(candidate))
   const status = reports.find(s => s.creator?.login === 'vercel[bot]' && s.context === 'Vercel')
-  if (['error', 'failure'].includes(status?.state)) throw new Error('Vercel source build failed')
+  if (status?.state === 'error' || status?.state === 'failure') throw new Error('Vercel source build failed')
   if (Date.now() - Date.parse(created) >= 900000) throw new Error('No matching Vercel Preview deployment')
 }
 
+/**
+ * @param {GitHub} github
+ * @param {string} candidate
+ * @param {number} number
+ * @param {string} head
+ */
 async function removeCandidate(github, candidate, number, head) {
   const commit = await github('/git/commits/' + candidate)
   const match = candidateMessage.exec(commit.message)
   if (!match || Number(match[2]) !== number || match[3] !== head || commit.sha !== candidate ||
       commit.parents.length !== 1 || commit.parents[0].sha !== head) return
   const ref = 'heads/' + match[1]
+  /** @type {{ ref: string, object: { sha: string } }[]} */
   const refs = await github('/git/matching-refs/' + ref)
   if (refs.some(r => r.ref === 'refs/' + ref && r.object.sha === candidate)) {
     await github('/git/refs/' + ref, undefined, 'DELETE')
   }
 }
 
+/**
+ * @param {PreviewPolicy} config
+ * @param {PullRequest} pr
+ * @param {{ github: GitHub }} api
+ */
 export async function coordinate(config, pr, { github }, trigger = 'opened') {
   if (!eligible(config, pr)) return { state: 'ignored' }
   const current = async () => {
@@ -192,19 +294,21 @@ export async function coordinate(config, pr, { github }, trigger = 'opened') {
     return eligible(config, live) && live.head.sha === pr.head.sha && live.base.sha === pr.base.sha &&
       live.head.ref === pr.head.ref && live.draft === pr.draft
   }
+  /** @type {(state: string, description: string, url?: string) => Promise<unknown>} */
   const publish = (state, description, url) => github('/statuses/' + pr.head.sha,
     { context: preview, state, description, target_url: url })
   const stale = { state: 'superseded' }
   if (!await current()) return stale
+  /** @type {Status[]} */
   let records = await github(statuses(pr.head.sha))
   const previous = records.find(s => bot(s) && s.description?.includes('#' + pr.number + ' '))
-  const match = previous?.state === 'pending' && pending.exec(previous.description)
+  const match = previous?.state === 'pending' && pending.exec(previous.description ?? '')
   const resume = match && match[2] === (pr.draft ? 'draft' : 'ready') && match[3] === pr.base.sha
   const scope = '#' + pr.number + ' ' + pr.base.sha
   const waiting = previous?.description === 'Waiting ' + scope && previous.state === 'pending'
   const manual = trigger === 'workflow_dispatch'
   if (trigger === 'status' && previous?.state !== 'pending') return { state: 'ignored' }
-  if (!manual && previous?.state === 'success' && previous.description.endsWith(scope) &&
+  if (!manual && previous?.state === 'success' && previous.description?.endsWith(scope) &&
       (pr.draft || previous.description.startsWith('Hosted preview ')) &&
       !['reopened', 'ready_for_review', 'converted_to_draft'].includes(trigger)) return { state: 'ignored' }
 
@@ -259,6 +363,12 @@ export async function coordinate(config, pr, { github }, trigger = 'opened') {
 
 // A webhook only wakes the coordinator. Re-read the live PR and the bot's
 // status on its head. Never publish a URL or delete a ref from event data.
+/**
+ * @param {PreviewPolicy} config
+ * @param {string | undefined} name
+ * @param {any} event
+ * @param {{ github: GitHub }} api
+ */
 export async function handle(config, name, event, api) {
   const { github } = api
   if (name === 'pull_request_target') {
@@ -273,11 +383,13 @@ export async function handle(config, name, event, api) {
     const match = candidateMessage.exec(commit.message)
     if (!match) return { state: 'ignored' }
     const [, , number, head] = match
+    /** @type {PullRequest} */
     const pr = await github('/pulls/' + number)
+    /** @type {Status[]} */
     const records = await github(statuses(head))
     const owner = records.find(s => {
-      const source = pending.exec(s.description)
-      return bot(s) && s.state === 'pending' && source?.[4] === event.sha && source[1] === number
+      const source = pending.exec(s.description ?? '')
+      return bot(s) && s.state === 'pending' && source?.[4] === event.sha && source?.[1] === number
     })
     if (!owner) return { state: 'ignored' }
     if (!eligible(config, pr) || pr.head.sha !== head || records.find(s => bot(s) && s.description?.includes('#' + number + ' ')) !== owner) {
@@ -286,6 +398,7 @@ export async function handle(config, name, event, api) {
     }
     return coordinate(config, pr, api, name)
   }
+  /** @type {PullRequest[]} */
   const pulls = await github('/commits/' + event.sha + '/pulls?per_page=100')
   const results = []
   for (const pr of pulls) {
@@ -298,7 +411,7 @@ export async function run() {
   const config = policy(readFileSync(policyFile))
   const { GITHUB_EVENT_NAME, GITHUB_REPOSITORY, GITHUB_EVENT_PATH, GITHUB_TOKEN } = process.env
   if (GITHUB_REPOSITORY !== config.repository) throw new Error('Unexpected repository')
-  const result = await handle(config, GITHUB_EVENT_NAME, JSON.parse(readFileSync(GITHUB_EVENT_PATH)), {
+  const result = await handle(config, GITHUB_EVENT_NAME, JSON.parse(readFileSync(/** @type {string} */ (GITHUB_EVENT_PATH), 'utf8')), {
     github: (path, body, method) => request('https://api.github.com/repos/' + config.repository + path,
       GITHUB_TOKEN, body, method)
   })

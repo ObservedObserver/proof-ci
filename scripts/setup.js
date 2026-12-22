@@ -30,7 +30,7 @@ function setup() {
 
 try {
   setup()
-} catch (error) {
+} catch (/** @type {any} */ error) {
   console.error('Proof CI setup failed. Check that origin/main is available. ' + error.message)
   process.exitCode = 1
 }

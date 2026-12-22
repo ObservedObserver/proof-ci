@@ -32,6 +32,11 @@ function originRepository() {
   return match[1].replace(/\.git$/, '')
 }
 
+/**
+ * @param {string} repository
+ * @param {boolean | undefined} tree
+ * @param {boolean | undefined} workflow
+ */
 function init(repository, tree, workflow) {
   const filename = '.proof-ci.json'
   if (existsSync(filename)) throw new Error('Policy already exists')
@@ -65,6 +70,11 @@ function init(repository, tree, workflow) {
   console.log('Created .proof-ci.json. Review the command, keys and environments before merging it into your base branch.')
 }
 
+/**
+ * @param {import('../src/git.js').CommitContext} context
+ * @param {string} destination
+ * @param {string} baseRef
+ */
 function run(context, destination, baseRef) {
   rmSync(destination, { force: true })
   const { spec, inputs } = context
@@ -100,10 +110,10 @@ async function main() {
       process.chdir(git('rev-parse', '--show-toplevel'))
       if (process.env.PROOF_CI_RUNNING) throw new Error('Recursive Proof CI invocation')
       const result = command === 'prepare' ? prepare() : status()
-      const ok = result.checks.every(check => check.valid !== false)
+      const ok = result.checks.every(check => !('valid' in check) || check.valid)
       console.log(JSON.stringify({ ok, ...result }))
       if (!ok) process.exitCode = 1
-    } catch (error) {
+    } catch (/** @type {any} */ error) {
       console.log(JSON.stringify({ ok: false, error: error.message }))
       process.exitCode = 1
     }
@@ -115,7 +125,7 @@ async function main() {
       const { previewCommand } = await import('../src/preview-local.js')
       const result = await previewCommand(positionals.slice(1), values, originRepository)
       if (result) console.log(JSON.stringify({ ok: true, ...result }))
-    } catch (error) {
+    } catch (/** @type {any} */ error) {
       if (target === 'push' || target === 'worker') console.error('Proof CI Preview: deferring to hosted build')
       else {
         console.log(JSON.stringify({ ok: false, error: error.message }))
@@ -144,7 +154,7 @@ async function main() {
 
 try {
   await main()
-} catch (error) {
+} catch (/** @type {any} */ error) {
   console.error('proof-ci: ' + error.message)
   process.exitCode = 1
 }
