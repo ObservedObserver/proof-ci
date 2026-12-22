@@ -23,8 +23,18 @@ function shellPath(path) {
 
 function script() {
   const cli = fileURLToPath(new URL('../bin/proof-ci.js', import.meta.url))
-  return '#!/bin/sh\n# Managed by Proof CI\nexec ' + shellPath(process.execPath) +
-    ' ' + shellPath(cli) + ' hook "$1"\n'
+  // Version managers delete old Node directories. A missing runtime means no
+  // receipt, so let the commit through and leave the check to CI.
+  return `#!/bin/sh
+# Managed by Proof CI
+node=${shellPath(process.execPath)}
+cli=${shellPath(cli)}
+if [ ! -x "$node" ] || [ ! -f "$cli" ]; then
+  echo 'Proof CI: deferring to CI. Node or the CLI has moved. Rerun installation' >&2
+  exit 0
+fi
+exec "$node" "$cli" hook "$1"
+`
 }
 
 export function settings() {

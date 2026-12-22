@@ -128,6 +128,27 @@ test('agent preparation and the commit hook share only a matching tree result', 
   assert.doesNotMatch(git('show', '-s', '--format=%B'), /Proof-CI:/)
 })
 
+test('a hook whose Node or CLI was removed defers to CI without blocking the commit', t => {
+  const { proof, git, write, cwd } = fixture(t, true)
+  const hook = join(cwd, '.git', 'hooks', 'commit-msg')
+  proof('install', '--base', 'main')
+  const installed = readFileSync(hook, 'utf8')
+  const [node, script] = [process.execPath, cli].map(path => path.replaceAll('\\', '/'))
+  for (const [index, path] of [node, script].entries()) {
+    assert.ok(installed.includes(path))
+    writeFileSync(hook, installed.replaceAll(path, path + '.removed'))
+    write('feature.txt', 'removed ' + index)
+    git('commit', '-am', 'feat: commit after an upgrade')
+    assert.equal(git('show', 'HEAD:feature.txt'), 'removed ' + index)
+    assert.doesNotMatch(git('show', '-s', '--format=%B'), /Proof-CI:/)
+  }
+  writeFileSync(hook, installed)
+  proof('install', '--base', 'main')
+  write('feature.txt', 'restored')
+  git('commit', '-am', 'feat: commit after reinstalling')
+  assert.match(git('show', '-s', '--format=%B'), /^Proof-CI: v2\.unit\./m)
+})
+
 test('failed checks invalidate the cached receipt and changed policies cannot authorize themselves', t => {
   const { exec, cwd, git, proof, write } = fixture(t)
   const args = ['unit', '--base', 'main']
