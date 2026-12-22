@@ -140,16 +140,17 @@ export function attest(config, pr, deployment, index, privateKey, time = seconds
 export function verifyArtifact(config, pr, status, now = seconds()) {
   const match = /^v1\.(\d+)\.(\d{10})\.([\w-]{86})$/.exec(status.description ?? '')
   const link = /^(https:\/\/[a-z0-9-]+\.vercel\.app)\/#proof-ci=(dpl_[\w-]+)\.([a-f0-9]{64})$/.exec(status.target_url ?? '')
-  if (!match || !link || status.context !== artifact || status.state !== 'success') {
-    throw new Error('Unexpected deployment')
-  }
+  if (status.context !== artifact || status.state !== 'success') throw new Error('Expected a successful artifact status')
+  if (!match) throw new Error('Malformed artifact receipt')
+  if (!link) throw new Error('Malformed artifact link')
   const [, url, id, digest] = link
   const index = Number(match[1])
   const time = Number(match[2])
   const bytes = message(config, pr, { id, url, digest, readyState: 'READY', target: null }, index, time)
-  if (!config.builders[index] || time > now || now - time >= 600 ||
-      !verify(null, bytes, key(config.builders[index].publicKey), Buffer.from(match[3], 'base64url'))) {
-    throw new Error('Invalid or expired artifact receipt')
+  if (!config.builders[index]) throw new Error('Unknown artifact builder')
+  if (time > now || now - time >= 600) throw new Error('Stale or future artifact receipt')
+  if (!verify(null, bytes, key(config.builders[index].publicKey), Buffer.from(match[3], 'base64url'))) {
+    throw new Error('Invalid artifact signature')
   }
   return url
 }
@@ -336,7 +337,9 @@ export async function coordinate(config, pr, { github }, trigger = 'opened') {
           try {
             url = verifyArtifact(config, pr, record)
             break
-          } catch { /* Ignore unsigned or stale results. */ }
+          } catch (/** @type {any} */ error) {
+            console.error('Proof CI Preview: ignoring artifact (' + error.message + ')')
+          }
         }
         if (!url && records.map(s => signal(config, pr, s)).find(Boolean) === 'building') {
           return { state: 'pending', mode: 'Local' }

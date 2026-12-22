@@ -126,7 +126,7 @@ async function main() {
       const result = await previewCommand(positionals.slice(1), values, originRepository)
       if (result) console.log(JSON.stringify({ ok: true, ...result }))
     } catch (/** @type {any} */ error) {
-      if (target === 'push' || target === 'worker') console.error('Proof CI Preview: deferring to hosted build')
+      if (target === 'push' || target === 'worker') console.error('Proof CI Preview: deferring to hosted build (' + error.message + ')')
       else {
         console.log(JSON.stringify({ ok: false, error: error.message }))
         process.exitCode = 1
