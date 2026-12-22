@@ -397,6 +397,7 @@ test('installed hook builds only the pushed commit and posts verifiable evidence
       const fs = require('fs')
       if (process.argv.includes('--input')) {
         const body = fs.readFileSync(0)
+        if (process.env.MODE === 'offline' && JSON.parse(body).description.startsWith('deferred.')) process.exit(1)
         if (JSON.parse(body).description.startsWith('deferred.')) fs.writeFileSync(process.env.TEST_ROOT+'/failure', body)
         if (JSON.parse(body).state === 'success') fs.writeFileSync(process.env.TEST_ROOT+'/status', body)
         console.log('{}')
@@ -414,7 +415,7 @@ test('installed hook builds only the pushed commit and posts verifiable evidence
         console.error('Try using \`--archive=tgz\` to limit the amount of files you upload.')
         process.exit(1)
       }
-      if (process.env.MODE === 'error') {
+      if (['error', 'offline'].includes(process.env.MODE)) {
         fs.appendFileSync(process.env.TEST_ROOT + '/attempts', 'x')
         console.error('secret-output')
         process.exit(1)
@@ -447,6 +448,10 @@ test('installed hook builds only the pushed commit and posts verifiable evidence
     assert.equal(failed.detail, 'vercel deploy exited with status 1')
     assert.equal(readFileSync(join(root, 'attempts'), 'utf8'), 'x')
     assert.match(JSON.parse(readFileSync(join(root, 'failure'))).description, /^deferred\./)
+    // A failure to post the fallback notice must not replace the original reason.
+    env.MODE = 'offline'
+    execFileSync(process.execPath, [cli, 'preview', 'worker', pr.head.ref, head], { cwd, env })
+    assert.equal(proof('status').worker.detail, 'vercel deploy exited with status 1')
     proof('uninstall')
     writeFileSync(hook, 'custom hook')
     assert.equal(spawnSync(process.execPath, [cli, 'preview', 'install'], { cwd, env }).status, 1)

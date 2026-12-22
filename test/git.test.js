@@ -85,11 +85,14 @@ for (const mode of ['body', 'trailer']) {
       assert.equal(log, 'Proof CI: run CI (commit receipt: Expected one receipt for this check)')
       assert.equal(decision({ body: body + '\n' + body }), 'skip=false')
       // JSON errors quote the unsigned payload, which must not reach the log as a workflow command.
-      const payload = Buffer.from('x\n::error::y\n##[error]z').toString('base64url')
-      const token = 'proof-ci.v1.' + payload + '.' + 'A'.repeat(86)
-      assert.equal(decision({ body: '<!-- proof-ci:unit ' + token + ' -->' }), 'skip=false')
-      assert.match(log, /^Proof CI: run CI \(commit receipt: .*JSON/)
-      assert.doesNotMatch(log, /[\r\n#[\]]/)
+      // Node quotes only the first few characters, so each form needs its own payload.
+      for (const [text, quoted] of [['x\n::error::y', /x ::error/], ['##[error]z', / error z/]]) {
+        const token = 'proof-ci.v1.' + Buffer.from(text).toString('base64url') + '.' + 'A'.repeat(86)
+        assert.equal(decision({ body: '<!-- proof-ci:unit ' + token + ' -->' }), 'skip=false')
+        assert.match(log, /^Proof CI: run CI \(commit receipt: .*JSON/)
+        assert.match(log, quoted)
+        assert.doesNotMatch(log, /[\r\n#[\]]/)
+      }
     } else {
       assert.equal(decision({}, { GITHUB_REPOSITORY: 'example/other' }), 'skip=false')
       assert.match(log, /external or missing repository/)

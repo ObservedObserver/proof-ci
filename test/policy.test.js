@@ -38,7 +38,7 @@ const rejected = [
   ['a misnamed policy field', { ...without(valid, 'checks'), check: valid.checks }, fields],
   ['another version', { ...valid, version: 2 }, header],
   ['a text version', { ...valid, version: '1' }, header],
-  ['a repository that is not text', { ...valid, repository: 1 }, header],
+  ['a repository that is not text', { ...valid, repository: ['example/demo'] }, header],
   ['a repository without an owner', { ...valid, repository: 'demo' }, header],
   ['a repository with an extra segment', { ...valid, repository: 'example/demo/other' }, header],
   ['a list of checks', { ...valid, checks: [spec] }, /No checks/],
@@ -58,12 +58,12 @@ const rejected = [
   ['keys outside a list', withSpec({ publicKeys: key }), /No trusted keys/],
   ['no keys', withSpec({ publicKeys: [] }), /No trusted keys/],
   ['an invalid key after a valid one', withSpec({ publicKeys: [key, 'invalid'] }), /Invalid public key/],
-  ['environments outside a list', withSpec({ environments: env }), /No environments/],
+  ['environments outside a list', withSpec({ environments: { length: 1 } }), /No environments/],
   ['no environments', withSpec({ environments: [] }), /No environments/],
   ['a missing environment field', withSpec({ environments: [without(env, 'arch')] }), fields],
   ['an unknown environment field', withEnv({ os: 'linux' }), fields],
   ['an empty environment value', withEnv({ node: '' }), environments],
-  ['an environment value that is not text', withEnv({ node: 24 }), environments]
+  ['an environment value that is not text', withEnv({ node: ['24.11.1'] }), environments]
 ]
 for (const [name, value, message] of rejected) {
   test('a policy rejects ' + name, () => assert.throws(() => parse(value), message))
