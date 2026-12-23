@@ -21,7 +21,7 @@ Keep a depth-two merge checkout. Insert the pinned verifier before expensive wor
   with:
     fetch-depth: 2
     persist-credentials: false
-- uses: ObservedObserver/proof-ci@1b261420c09a533543eb2426c2fc40c0d8f2f417
+- uses: ObservedObserver/proof-ci@5d5ae2c66ac7bf93dcaf880f9ff4126c35b34134 # verifier in 0.3.0
   id: proof
   continue-on-error: true
   with:
