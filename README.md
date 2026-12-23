@@ -24,7 +24,7 @@ For same-repository PRs into `main`, [our workflow](.github/workflows/test.yml) 
 
 ## Add Proof CI to another project
 
-Install a reviewed CLI package. To build one from a Proof CI source checkout, run `npm pack`, then `npm install --global ./proof-ci-0.2.0.tgz`. In a Node project with a GitHub origin and an npm lockfile, run:
+Install a reviewed CLI package. To build one, check out the `v0.3.0` tag of Proof CI and run `npm pack`, then `npm install --global ./proof-ci-0.3.0.tgz`. In a Node project with a GitHub origin and an npm lockfile, run:
 
 ```sh
 proof-ci init --tree --workflow
@@ -77,6 +77,7 @@ The default key is `~/.proof-ci/signing.pem`. Set `PROOF_CI_KEY` to a private fi
 
 - [GitHub Actions integration](docs/github-actions.md) covers installation, automation and fallback.
 - [Receipt protocol and policy](docs/protocol.md) specifies the exact inputs and acceptance rules.
+- [Changelog](CHANGELOG.md) lists each release and how to upgrade.
 - [Security](SECURITY.md) covers key custody, review and limitations.
 
 Licensed under [Apache-2.0](LICENSE).
