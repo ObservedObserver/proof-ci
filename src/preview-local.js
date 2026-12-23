@@ -17,7 +17,7 @@ import { announce, attest, eligible, image, nextImage, policy, policyFile, previ
  * @typedef {import('./preview.js').Deployment} Deployment
  * @typedef {import('./preview.js').Builder} Builder
  * @typedef {{ buildMs?: number, uploadMs?: number, strategy?: string, missingSize?: string | null }} Metrics
- * @typedef {(state: string, reason?: string) => void} Report
+ * @typedef {(state: string, reason?: string, detail?: string) => void} Report
  */
 const cli = fileURLToPath(new URL('../bin/proof-ci.js', import.meta.url))
 const workflow = '.github/workflows/proof-ci-preview.yml'
@@ -224,7 +224,7 @@ export function bundle(source, destination) {
     if (!lstatSync(dir).isDirectory()) throw new Error('Expected static directory')
     for (const name of readdirSync(dir).sort()) {
       if (name.startsWith('.') || /[\\\x00-\x1f]/.test(name) || /\.(pem|key|node|so|dylib)$/i.test(name)) {
-        throw new Error('Unexpected static file')
+        throw new Error('Unexpected static file ' + JSON.stringify(relative + name))
       }
       const path = join(dir, name)
       const stat = lstatSync(path)
@@ -234,7 +234,7 @@ export function bundle(source, destination) {
       }
       size += stat.size
       if (!stat.isFile() || stat.nlink !== 1 || size > 50 * 1024 * 1024 || manifest.length >= 5000) {
-        throw new Error('Unsafe or oversized bundle')
+        throw new Error('Unsafe or oversized bundle at ' + JSON.stringify(relative + name))
       }
       const bytes = readFileSync(path)
       const file = relative + name
@@ -290,18 +290,18 @@ export function nextDigest(output) {
       return
     }
     if (manifest.length >= 25000 || /(^|\/)(\.git|\.env(?!\.example$)|.*\.(pem|key)$)/.test(relative)) {
-      throw new Error('Unexpected Next.js output')
+      throw new Error('Unexpected Next.js output ' + JSON.stringify(relative))
     }
     if (stat.isSymbolicLink()) {
       const target = readlinkSync(path)
       if (isAbsolute(target) || !resolve(dirname(path), target).startsWith(root + sep) ||
-          !realpathSync(path).startsWith(root + sep)) throw new Error('External build link')
+          !realpathSync(path).startsWith(root + sep)) throw new Error('External build link ' + JSON.stringify(relative))
       manifest.push([relative, 'link', target])
       return
     }
     bytes += stat.size
     if (!stat.isFile() || stat.nlink !== 1 || bytes > 1024 ** 3 || stat.size > 100 * 1024 ** 2) {
-      throw new Error('Unsafe or oversized Next.js output')
+      throw new Error('Unsafe or oversized Next.js output at ' + JSON.stringify(relative))
     }
     manifest.push([relative, stat.mode & 0o777, sha256(readFileSync(path))])
   }
@@ -371,6 +371,17 @@ function buildNext(config, root, head, cwd) {
   return nextDigest(join(output, 'output'))
 }
 
+// Failed commands quote their arguments and output, and JSON errors quote the input.
+// Reduce both to a safe summary before saving it.
+/** @param {any} error */
+export function failureDetail(error) {
+  if (error instanceof SyntaxError) return 'Invalid JSON'
+  const message = String(error?.message)
+  const command = /^Command failed: (\S+)/.exec(message)
+  if (command) return command[1] + ' exited with ' + (error.signal ?? 'status ' + error.status)
+  return message.replace(/\s+/g, ' ').slice(0, 300)
+}
+
 // The CLI reports the sum of missing file sizes, rounded for humans.
 // Do not persist provider output, which may contain credentials or build logs.
 /** @param {string} stderr */
@@ -403,7 +414,10 @@ function upload(config, cwd, digest, metrics) {
     metrics.strategy = 'archive-fallback'
     response = deploy(true)
   }
-  if (response.status !== 0 || response.error) throw new Error('Vercel upload failed')
+  if (response.error) throw response.error
+  if (response.status !== 0) {
+    throw new Error('vercel deploy exited with ' + (response.signal ?? 'status ' + response.status))
+  }
   metrics.missingSize = missingSize(response.stderr)
   const result = JSON.parse(response.stdout)
   const deployment = result.deployment ?? result
@@ -420,10 +434,14 @@ function upload(config, cwd, digest, metrics) {
  * @returns {Deployment}
  */
 export function checkedDeployment(config, deployment, remote, digest) {
-  if (remote.id !== deployment.id || remote.team?.id !== config.teamId ||
-      remote.projectId !== config.projectId || remote.meta?.proofDigest !== digest ||
-      'https://' + remote.url !== deployment.url || remote.readyState !== 'READY' ||
-      remote.target !== null) throw new Error('Unexpected deployment')
+  const checks = {
+    id: remote.id === deployment.id, team: remote.team?.id === config.teamId,
+    project: remote.projectId === config.projectId, digest: remote.meta?.proofDigest === digest,
+    url: 'https://' + remote.url === deployment.url, readyState: remote.readyState === 'READY',
+    target: remote.target === null
+  }
+  const failed = Object.entries(checks).filter(([, ok]) => !ok).map(([name]) => name)
+  if (failed.length) throw new Error('Unexpected deployment: ' + failed.join(', '))
   return { ...deployment, digest }
 }
 
@@ -447,9 +465,9 @@ async function worker(config, base, branch, head) {
   /** @type {Metrics} */
   const metrics = {}
   /** @type {Report} */
-  function report(state, reason) {
+  function report(state, reason, detail) {
     const pending = path + '.' + process.pid
-    writeFileSync(pending, json({ head, state, reason, ...metrics, updatedAt: Date.now() }))
+    writeFileSync(pending, json({ head, state, reason, detail, ...metrics, updatedAt: Date.now() }))
     renameSync(pending, path)
   }
   let stage = 'eligibility'
@@ -470,8 +488,8 @@ async function worker(config, base, branch, head) {
       report(step)
     }
     await publish(config, base, branch, head, settings.index, progress, report, metrics)
-  } catch {
-    report('deferred', stage + '_failed')
+  } catch (error) {
+    report('deferred', stage + '_failed', failureDetail(error))
   }
 }
 
@@ -529,9 +547,11 @@ async function publish(config, base, branch, head, index, progress, report, metr
     announced = false
     report('submitted')
   } catch (error) {
-    if (announced && current()) {
-      github(config, '/statuses/' + head, announce(config, pr, index, readKey(), undefined, 'deferred'))
-    }
+    try {
+      if (announced && current()) {
+        github(config, '/statuses/' + head, announce(config, pr, index, readKey(), undefined, 'deferred'))
+      }
+    } catch { /* The announcement expires on its own. Report the original failure. */ }
     throw error
   } finally {
     rmSync(root, { recursive: true, force: true })

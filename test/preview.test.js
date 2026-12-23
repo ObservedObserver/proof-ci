@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { encodeKey, environment } from '../src/policy.js'
-import { bundle, checkedDeployment, missingSize, nextAppId, nextDigest } from '../src/preview-local.js'
+import { bundle, checkedDeployment, failureDetail, missingSize, nextAppId, nextDigest } from '../src/preview-local.js'
 import { announce, attest, coordinate, handle, image, policy, policyFile, preview, verifyArtifact } from '../src/preview.js'
 
 const { privateKey, publicKey } = generateKeyPairSync('ed25519')
@@ -48,6 +48,56 @@ test('preview signature binds the candidate, policy, deployment and static manif
   for (const now of [time - 1, time + 600]) assert.throws(() => verifyArtifact(config, pr, status, now))
   assert.throws(() => policy(JSON.stringify({ ...data, prefix: '**/' })))
   assert.throws(() => policy(JSON.stringify({ ...data, allowProduction: true })))
+})
+
+// Changing the four unused bits of the last character leaves the decoded bytes the same.
+function alias(description) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+  const changed = description.slice(0, -1) + alphabet[alphabet.indexOf(description.at(-1)) + 1]
+  const bytes = text => Buffer.from(text.split('.').at(-1), 'base64url')
+  assert.notEqual(changed, description)
+  assert.deepEqual(bytes(changed), bytes(description))
+  return changed
+}
+
+test('preview evidence accepts only the encoding that signing produces', async () => {
+  const time = 1800000000
+  const status = attest(config, pr, local, 0, privateKey, time)
+  assert.throws(() => verifyArtifact(config, pr, { ...status, description: alias(status.description) }, time),
+    /Invalid artifact signature/)
+  assert.throws(() => verifyArtifact(config, pr, { ...status, description: status.description.replace('v1.0.', 'v1.00.') }, time),
+    /Malformed artifact receipt/)
+  const announced = announce(config, pr, 0, privateKey)
+  for (const [description, mode] of [[announced.description, 'Local'], [alias(announced.description), 'Hosted'],
+    [announced.description.replace('building.0.', 'building.00.'), 'Hosted']]) {
+    assert.equal((await coordinate(config, pr, provider(pr, [{ ...announced, description }]))).mode, mode)
+  }
+})
+
+test('rejected artifacts and deployments name the reason', () => {
+  const time = 1800000000
+  const status = attest(config, pr, local, 0, privateKey, time)
+  const verify = (changes, now = time) => () => verifyArtifact(config, pr, { ...status, ...changes }, now)
+  assert.throws(verify({ state: 'pending' }), /Expected a successful artifact status/)
+  assert.throws(verify({ description: null }), /Malformed artifact receipt/)
+  assert.throws(verify({ target_url: local.url }), /Malformed artifact link/)
+  assert.throws(verify({ description: status.description.replace('v1.0.', 'v1.1.') }), /Unknown artifact builder/)
+  assert.throws(verify({}, time + 600), /Stale or future artifact receipt/)
+  assert.throws(() => checkedDeployment(config, local, { ...deployment, projectId: 'other', target: 'production' },
+    local.digest), { message: 'Unexpected deployment: project, target' })
+})
+
+test('worker failure details omit command arguments, output and response bodies', () => {
+  const failure = action => {
+    try { action() } catch (error) { return failureDetail(error) }
+    assert.fail('expected a failure')
+  }
+  const script = 'console.error("secret-output"); process.exit(3)'
+  const command = failure(() => execFileSync('node', ['-e', script, 'secret-argument'], { stdio: 'pipe' }))
+  assert.equal(command, 'node exited with status 3')
+  assert.equal(failure(() => JSON.parse('secret-body')), 'Invalid JSON')
+  assert.match(failure(() => execFileSync('proof-ci-missing-command')), /ENOENT/)
+  assert.equal(failure(() => { throw new Error('Missing\n dist/index.html') }), 'Missing dist/index.html')
 })
 
 function provider(live = pr, evidence = [], built = source) {
@@ -347,6 +397,7 @@ test('installed hook builds only the pushed commit and posts verifiable evidence
       const fs = require('fs')
       if (process.argv.includes('--input')) {
         const body = fs.readFileSync(0)
+        if (process.env.MODE === 'offline' && JSON.parse(body).description.startsWith('deferred.')) process.exit(1)
         if (JSON.parse(body).description.startsWith('deferred.')) fs.writeFileSync(process.env.TEST_ROOT+'/failure', body)
         if (JSON.parse(body).state === 'success') fs.writeFileSync(process.env.TEST_ROOT+'/status', body)
         console.log('{}')
@@ -364,8 +415,9 @@ test('installed hook builds only the pushed commit and posts verifiable evidence
         console.error('Try using \`--archive=tgz\` to limit the amount of files you upload.')
         process.exit(1)
       }
-      if (process.env.MODE === 'error') {
+      if (['error', 'offline'].includes(process.env.MODE)) {
         fs.appendFileSync(process.env.TEST_ROOT + '/attempts', 'x')
+        console.error('secret-output')
         process.exit(1)
       }
       console.error('Uploading [==] (9B/9B)')
@@ -391,9 +443,15 @@ test('installed hook builds only the pushed commit and posts verifiable evidence
     assert.equal(proof('status').worker.strategy, 'archive-fallback')
     env.MODE = 'error'
     execFileSync(process.execPath, [cli, 'preview', 'worker', pr.head.ref, head], { cwd, env })
-    assert.equal(proof('status').worker.reason, 'upload_failed')
+    const failed = proof('status').worker
+    assert.equal(failed.reason, 'upload_failed')
+    assert.equal(failed.detail, 'vercel deploy exited with status 1')
     assert.equal(readFileSync(join(root, 'attempts'), 'utf8'), 'x')
     assert.match(JSON.parse(readFileSync(join(root, 'failure'))).description, /^deferred\./)
+    // A failure to post the fallback notice must not replace the original reason.
+    env.MODE = 'offline'
+    execFileSync(process.execPath, [cli, 'preview', 'worker', pr.head.ref, head], { cwd, env })
+    assert.equal(proof('status').worker.detail, 'vercel deploy exited with status 1')
     proof('uninstall')
     writeFileSync(hook, 'custom hook')
     assert.equal(spawnSync(process.execPath, [cli, 'preview', 'install'], { cwd, env }).status, 1)

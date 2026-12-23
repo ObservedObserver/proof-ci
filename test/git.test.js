@@ -67,12 +67,13 @@ for (const mode of ['body', 'trailer']) {
     git('clone', '--depth=2', pathToFileURL(cwd).href, checkout)
     const repo = { full_name: 'example/demo' }
     const pr = { body, base: { sha: base, repo }, head: { sha: head, repo } }
+    let log
     function decision(changes = {}, vars = {}) {
       const event = join(root, 'event.json')
       const output = join(root, 'output')
       writeFileSync(event, JSON.stringify({ pull_request: { ...pr, ...changes } }))
       writeFileSync(output, '')
-      exec(process.execPath, [action], {
+      log = exec(process.execPath, [action], {
         GITHUB_EVENT_NAME: 'pull_request', GITHUB_REPOSITORY: 'example/demo', GITHUB_SHA: merge,
         GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, INPUT_CHECK: 'unit', INPUT_DIRECTORY: 'runner', ...vars
       }, root)
@@ -81,12 +82,37 @@ for (const mode of ['body', 'trailer']) {
     assert.equal(decision(), 'skip=true')
     if (body) {
       assert.equal(decision({ body: null }), 'skip=false')
+      assert.equal(log, 'Proof CI: run CI (commit receipt: Expected one receipt for this check)')
       assert.equal(decision({ body: body + '\n' + body }), 'skip=false')
+      // JSON errors quote the unsigned payload, which must not reach the log as a workflow command.
+      // Node quotes only the first few characters, so each form needs its own payload.
+      for (const [text, quoted] of [['x\n::error::y', /x ::error/], ['##[error]z', / error z/]]) {
+        const token = 'proof-ci.v1.' + Buffer.from(text).toString('base64url') + '.' + 'A'.repeat(86)
+        assert.equal(decision({ body: '<!-- proof-ci:unit ' + token + ' -->' }), 'skip=false')
+        assert.match(log, /^Proof CI: run CI \(commit receipt: .*JSON/)
+        assert.match(log, quoted)
+        assert.doesNotMatch(log, /[\r\n#[\]]/)
+      }
+    } else {
+      assert.equal(decision({}, { GITHUB_REPOSITORY: 'example/other' }), 'skip=false')
+      assert.match(log, /external or missing repository/)
+      git('switch', 'feature')
+      git('commit', '--amend', '-m', 'feat: drop the trailer')
+      const bare = git('rev-parse', 'HEAD')
+      git('switch', '-c', 'unsigned', 'main~1')
+      git('merge', '--no-ff', 'feature', '-m', 'chore: simulate GitHub merge')
+      const unsigned = join(root, 'unsigned')
+      git('clone', '--depth=2', pathToFileURL(cwd).href, unsigned)
+      assert.equal(decision({ head: { sha: bare, repo } },
+        { INPUT_DIRECTORY: 'unsigned', GITHUB_SHA: git('rev-parse', 'HEAD') }), 'skip=false')
+      assert.equal(log, 'Proof CI: run CI (commit receipt: Expected one receipt for this check; ' +
+        'tree receipt: Expected one tree receipt)')
     }
     assert.equal(decision({ head: { sha: head, repo: { full_name: 'fork/demo' } } }), 'skip=false')
     assert.equal(decision({ base: { sha: head, repo } }), 'skip=false')
     assert.equal(decision({}, { GITHUB_EVENT_NAME: 'pull_request_target' }), 'skip=false')
     assert.equal(decision({}, { INPUT_CHECK: 'other' }), 'skip=false')
+    assert.equal(log, 'Proof CI: run CI (Unknown check)')
   })
 }
 

@@ -64,6 +64,6 @@ For an existing same-repository PR, you can update its description **before** pu
 
 ## Troubleshooting
 
-For `skip=false`, confirm the PR is from the same repository, one marker exists for this check, and the base SHA and head SHA match the tested versions. Check the policy, key, clock and approved environment. Ensure the default merge checkout has depth two or more and the merged file tree equals the tested head. A change to the policy, workflows or local actions requires normal CI.
+For `skip=false`, the verifier's log line gives the reason in parentheses. When both receipt types are allowed, it lists why each was rejected. Then confirm the PR is from the same repository, one marker exists for this check, and the base SHA and head SHA match the tested versions. Check the policy, key, clock and approved environment. Ensure the default merge checkout has depth two or more and the merged file tree equals the tested head. A change to the policy, workflows or local actions requires normal CI.
 
 See GitHub's [event reference](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request), [checkout documentation](https://github.com/actions/checkout), [security guidance](https://docs.github.com/en/actions/reference/security/secure-use) and [runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing).
