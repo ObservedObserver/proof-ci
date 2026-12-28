@@ -1,5 +1,7 @@
 # Proof CI
 
+**English** | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Português (Brasil)](README.pt-BR.md)
+
 ![Proof CI cuts your CI bill by about 90%. An example bill for 1,000 pull request updates drops from $180 to $10 on GitHub and from $70 to $14 on Vercel, a pilot. The total falls from $250 to $24.](assets/hero.png)
 
 **Stop paying GitHub Actions to re-run tests your trusted machine just passed.**
