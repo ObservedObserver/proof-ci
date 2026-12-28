@@ -1,5 +1,7 @@
 # Proof CI
 
+**English** | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Português (Brasil)](README.pt-BR.md)
+
 ![Proof CI cuts your CI bill by about 90%. An example bill for 1,000 pull request updates drops from $180 to $10 on GitHub and from $70 to $14 on Vercel, a pilot. The total falls from $250 to $24.](assets/hero.png)
 
 **Stop paying GitHub Actions to re-run tests your trusted machine just passed.**
@@ -60,6 +62,14 @@ Proof-CI: v2.unit.0.0.1798003467.DstEDKUH5F...UZLLBA
 ```
 
 The signature covers the repository, check, base commit, file tree, policy, key, environment, time and result. If any of them does not match, the full CI runs. See the [receipt protocol](docs/protocol.md) for the exact rules.
+
+### Which commits skip CI
+
+![Flowchart. Proof CI checks each commit before CI starts. It asks whether the signer is trusted, the CI version is current and the code is the same. If all answers are yes, CI is skipped and billed as 1 minute. If any answer is no, the full CI runs as usual.](assets/routing.png)
+
+Proof CI sits in front of your normal CI and checks each pull request commit. One failed check is enough to run the full CI. Trusted and untrusted developers can work in the same repository, because trust applies to the signer and not to the repository.
+
+**Receipts are tied to a CI version.** Being trusted is not enough on its own. Each receipt records the exact base commit and policy it was tested against. If your workflow, test command or anything else on the base branch has changed since then, the receipt no longer matches and the latest CI runs in full. Nobody can pass with a result from an older CI setup.
 
 ## Features
 
